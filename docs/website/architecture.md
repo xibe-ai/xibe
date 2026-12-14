@@ -40,7 +40,7 @@ Code the transports share lives in one helper each, so a fix can't drift between
 
 Reasoning works the same everywhere. Each wire format spells effort its own way (`thinking.budget_tokens` / `reasoning.effort` / `reasoning_effort`), but the value comes from one place. Streamed thinking (Anthropic thinking, DeepSeek/Grok/Gemini `reasoning_content`) arrives as the same event, so it looks the same on every provider. You pick the provider per session and can switch it live. See [Providers & Models](/docs/providers).
 
-Background summaries and read-only `task` roles (explorer, reviewer) run on the cheapest capable model of the active provider, not the model you chat with; Settings → *Subagents* sets a model per agent type. Auto-compaction fires at 200K tokens by default, or near the window when the model's window is smaller (Settings → *Compact at*), and the system prompt's instructions and memory stay fixed between compactions so the prompt cache holds. See [Providers & Models](/docs/providers#1m-context-models).
+Background summaries and read-only `task` roles (explorer, reviewer) run on the cheapest capable model of the active provider, not the model you chat with; Settings → *Subagents* sets a model per agent type. Auto-compaction fires at 200K tokens by default, or near the window when the model's window is smaller (Settings → *Auto-compact*), and the system prompt's instructions and memory stay fixed between compactions so the prompt cache holds. See [Providers & Models](/docs/providers#1m-context-models).
 
 ## The subprocess model
 

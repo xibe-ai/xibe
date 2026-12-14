@@ -77,10 +77,10 @@ In plain files under `~/.agentty/threads/`: one append-only `.jsonl` log per thr
 
 agentty summarizes it automatically, or you can fork it.
 
-- **Auto-compact**: as a thread nears the limit, agentty summarizes older turns on a cheap model and keeps going in the same thread. Some detail is lost. Settings → **Compact at** sets where: *auto* fires at 200K tokens, or near the window when the model's window is smaller (a 128K model compacts at 108K). The row shows the point it fires at for the model you're on. Instructions (AGENTS.md, CLAUDE.md) and learned memory are read when a thread starts and again at each compaction, so an edit to them applies after the next compaction or `/compact`.
+- **Auto-compact**: as a thread nears the limit, agentty summarizes older turns on a cheap model and keeps going in the same thread. Some detail is lost. Settings → **Auto-compact** sets where: *auto* fires at 200K tokens, or near the window when the model's window is smaller (a 128K model compacts at 110K). *50%*, *65%*, *80%* and *95%* fire at that share of the room the conversation has (the window minus room for the reply and about 15K for the system prompt and tools), so they mean the same on a 32K local model as on a 1M one. The row shows the point it fires at for the model you're on. Instructions (AGENTS.md, CLAUDE.md) and learned memory are read when a thread starts and again at each compaction, so an edit to them applies after the next compaction or `/compact`.
 - **[Fork](/docs/fork)** ([[Ctrl+K]] → *Fork thread*): starts a fresh thread with almost no context. The full old transcript is saved to disk, and the model can read it when needed.
 
-To stop auto-compaction, turn off Settings → **Auto-compact** (or set `"auto_compact": false` in `settings.json`). Then only `/compact` summarizes. Requests are still trimmed to fit the window, so the oldest turns drop out of what the model sees instead of failing.
+To stop auto-compaction, set Settings → **Auto-compact** to *off* (or `"compact_at": "off"` in `settings.json`). Then only `/compact` summarizes. Requests are still trimmed to fit the window, so the oldest turns drop out of what the model sees instead of failing.
 
 ## Is it stable / production ready?
 

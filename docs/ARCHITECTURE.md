@@ -341,17 +341,21 @@ A long thread eventually has to be summarized so it fits the model's context
 window. Two things make this cheap AND rarely-needed instead of a recurring
 tax:
 
-- **The trigger is a fixed size, not a share of the window.**
-  `StreamState::compaction_threshold(compact_at)` (`domain/session.hpp`)
-  fires at `min(95 % of window, window - 20K, cap)`, where the cap is
-  `kAutoCompactCap` (200K) unless Settings → *Compact at* says 300K / 400K /
-  600K / near the window. A 128K window fires at 108K, a 200K window at 180K,
-  a 1M window at 200K. The cap is absolute because both of its reasons are:
-  every request re-reads the whole live context (at 0.1× from the prompt
-  cache, and in full on any cache miss), and recall degrades with absolute
-  size, not with how full the window is. Riding a 1M window to 950K cost
-  about three times as much per request as compacting at 200K; a compaction
-  leaves ~32K, so at 200K they still land many turns apart. It fires only at
+- **By default the trigger is a fixed size, not a share of the window.**
+  `compaction::threshold` (`domain/compact_at.hpp`, laws in
+  `src/domain/compact_at.cpp`) takes the window and the Settings →
+  *Auto-compact* value (off · auto · 50% · 65% · 80% · 95%). A percentage is
+  a share of the conversation room: the window minus the reply's reserve
+  (`min(20K, window / 10)`) and about 15K for the system prompt and tools,
+  which a compaction cannot shrink. *auto* fills 95% of that room, capped at
+  200K: a 128K window fires at 110K, a 200K window at 172K, a 1M window at
+  200K. The cap is absolute because both of its reasons are: every request
+  re-reads the whole live context (at 0.025-0.1× from the prompt cache, and
+  in full on any cache miss), and recall degrades with absolute size, not
+  with how full the window is. On real threads compacting at 200K cost about
+  15% more per request than the optimum (100-150K), at 400K about 45% more,
+  near 950K about 150% more; a compaction leaves ~44K, so at 200K they still
+  land many turns apart. It fires only at
   the end of a turn (`finalize_turn` → `due_for_compaction`), never mid-task.
   Switching to a model whose window no longer fits the thread compacts at
   once (`compact_if_window_shrank`) instead of the next request dropping the

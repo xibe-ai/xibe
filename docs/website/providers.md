@@ -246,7 +246,7 @@ Signed in with Claude Pro/Max OAuth, the model picker shows a **"(1M context)"**
 
 Picking the 1M row raises the context window agentty tracks for that model from 200K to 1M tokens, and the status bar's context gauge uses the larger limit. agentty sends Anthropic's extended-context beta for you; nothing else changes.
 
-Auto-compaction still fires at 200K by default, because every request re-reads the whole live context: riding a 1M window to the top costs several times more per turn. To let a thread grow further, raise Settings → **Compact at** (300K, 400K, 600K, or near the window).
+Auto-compaction still fires at 200K by default, because every request re-reads the whole live context: riding a 1M window to the top costs several times more per turn. To let a thread grow further, set Settings → **Auto-compact** to a share of the room the conversation has (50%, 65%, 80% or 95%; on a 1M model 50% fires near 500K).
 
 The 1M row is not offered with a raw API key. The beta depends on account tier, and a lower tier rejects requests over 200K with a 400.
 
