@@ -1255,6 +1255,12 @@ struct CloseStats {};
 struct OpenSkills {};
 struct CloseSkills {};
 struct SkillsMove { int delta = 0; };
+// Settings → Skills: the catalog cap. A form pane over the one knob, like
+// Paste — distinct from the read-only viewer above, which keeps `Skills`.
+struct OpenSkillsSettings { std::string focus; };
+struct CloseSkillsSettings {};
+struct SkillsSettingsKey { form::keys::Action action; };
+struct SkillsSettingsPaste { std::string text; };   // into a focused text row
 // Step the tab selection, wrapping. Signed so one message serves Tab and
 // Shift-Tab (and ←/→) rather than two near-identical ones.
 struct StatsTab { int delta = +1; };
@@ -1748,6 +1754,10 @@ using WebSearchMsg = std::variant<
 using PasteSettingsMsg = std::variant<
     OpenPasteSettings, ClosePasteSettings, PasteSettingsKey, PasteSettingsPaste>;
 
+// ── Skills settings (the catalog cap) ───────────────────────────
+using SkillsSettingsMsg = std::variant<
+    OpenSkillsSettings, CloseSkillsSettings, SkillsSettingsKey, SkillsSettingsPaste>;
+
 // ── Prefill ────────────────────────────────────────────────────────────
 using PrefillMsg = std::variant<
     OpenPrefill, ClosePrefill, PrefillKey, PrefillPaste, PrefillMeasured,
@@ -1819,6 +1829,7 @@ using MsgBase = std::variant<
     msg::SmartModeMsg,
     msg::WebSearchMsg,
     msg::PasteSettingsMsg,
+    msg::SkillsSettingsMsg,
     msg::PrefillMsg,
     msg::PluginEditMsg,
     msg::AppearanceMsg,
@@ -1875,6 +1886,7 @@ consteval int leaf_domain_count() {
          + int{in_variant_v<L, msg::SmartModeMsg>}
          + int{in_variant_v<L, msg::WebSearchMsg>}
          + int{in_variant_v<L, msg::PasteSettingsMsg>}
+         + int{in_variant_v<L, msg::SkillsSettingsMsg>}
          + int{in_variant_v<L, msg::PrefillMsg>}
          + int{in_variant_v<L, msg::PluginEditMsg>}
          + int{in_variant_v<L, msg::AppearanceMsg>}
@@ -1936,12 +1948,15 @@ static_assert(leaf_domain_count<Tick>()                      == 1,
               "Tick must belong to exactly one Msg domain");
 static_assert(leaf_domain_count<OpenWebSearch>()             == 1,
               "OpenWebSearch must belong to exactly one Msg domain");
+static_assert(leaf_domain_count<OpenSkillsSettings>()        == 1,
+              "OpenSkillsSettings must belong to exactly one Msg domain");
 
 // Pin the top-level Msg domain count too — if someone adds a new domain
-// they must also update the kDomains array used by the dispatcher in
-// update.cpp, which currently exhausts on 12 arms. Mismatch → dispatch
-// switch loses a domain silently.
-static_assert(std::variant_size_v<MsgBase> == 27,
+// they must also add its arm to the dispatcher in update.cpp (the
+// `std::visit(overload{...})` in update() that calls one detail::*_update per
+// domain, plus the matching AgenttyApp overload). Mismatch → the new domain
+// has no arm and dispatch loses it silently.
+static_assert(std::variant_size_v<MsgBase> == 28,
               "Msg domain count changed — update the dispatcher in "
               "src/runtime/app/update.cpp and this proof to match");
 

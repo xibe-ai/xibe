@@ -94,6 +94,7 @@ std::pair<Model, Cmd> update(Model m, Msg msg,
         [&](msg::SmartModeMsg sm)    { return detail::smart_mode_update   (m, std::move(sm)); },
         [&](msg::WebSearchMsg wm)    { return detail::web_search_update   (m, std::move(wm)); },
         [&](msg::PasteSettingsMsg pm) { return detail::paste_settings_update(m, std::move(pm)); },
+        [&](msg::SkillsSettingsMsg pm) { return detail::skills_settings_update(m, std::move(pm)); },
         [&](msg::PrefillMsg pm) { return detail::prefill_update(m, std::move(pm)); },
         [&](msg::PluginEditMsg pm)   { return detail::plugin_edit_update  (m, std::move(pm)); },
         [&](msg::AppearanceMsg am)   { return detail::appearance_update   (m, std::move(am)); },
@@ -209,6 +210,14 @@ Cmd publish_derived(Model& m, Cmd c) {
         questions_effect = Cmd(PublishQuestions{m.d.persisted.questions});
     }
 
+    // The skill catalog cap (Settings → Skills), the same way: the discovery
+    // pass reads the slot, so the next turn sees what the pane wrote.
+    Cmd cap_effect = Cmd::none();
+    if (m.published_max_skills != m.d.persisted.max_skills) {
+        m.published_max_skills = m.d.persisted.max_skills;
+        cap_effect = Cmd(PublishSkillsCap{m.d.persisted.max_skills});
+    }
+
     // A local model on a profile other than `local`: say so once per switch.
     // It sets nothing (D9). An empty model id is a catalog still loading.
     // Longer than the 3 s default: it names a setting and where to find it.
@@ -230,14 +239,14 @@ Cmd publish_derived(Model& m, Cmd c) {
     // Nothing moved — the common case, every keystroke — costs no batch.
     if (sel_effect.is_none() && sub_effect.is_none() && web_search_effect.is_none()
         && paste_effect.is_none() && loading_effect.is_none() && questions_effect.is_none()
-        && notice_effect.is_none())
+        && cap_effect.is_none() && notice_effect.is_none())
         return c;
     // The selection is published before the subagent view, so a worker that
     // reads both sees them describe the same provider.
     return Cmd::batch(std::move(c), std::move(sel_effect), std::move(sub_effect),
                       std::move(web_search_effect), std::move(paste_effect),
                       std::move(loading_effect), std::move(questions_effect),
-                      std::move(notice_effect));
+                      std::move(cap_effect), std::move(notice_effect));
 }
 
 namespace {
@@ -304,6 +313,7 @@ AGENTTY_DOMAIN_UPDATE(DiffReviewMsg,   diff_review_update)
 AGENTTY_DOMAIN_UPDATE(SmartModeMsg,    smart_mode_update)
 AGENTTY_DOMAIN_UPDATE(WebSearchMsg,    web_search_update)
 AGENTTY_DOMAIN_UPDATE(PasteSettingsMsg, paste_settings_update)
+AGENTTY_DOMAIN_UPDATE(SkillsSettingsMsg, skills_settings_update)
 AGENTTY_DOMAIN_UPDATE(PrefillMsg, prefill_update)
 AGENTTY_DOMAIN_UPDATE(PluginEditMsg,   plugin_edit_update)
 AGENTTY_DOMAIN_UPDATE(AppearanceMsg,   appearance_update)

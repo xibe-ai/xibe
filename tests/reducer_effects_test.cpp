@@ -82,3 +82,36 @@ TEST_CASE("effects: Quit saves BEFORE it quits") {
                   "the save must be batched BEFORE quit or the interpreter "
                   "drops it");
 }
+
+// Settings → Skills reaches the discovery pass the same way tool loading
+// does: the Model owns the value, publish_derived compares it against what
+// it last published, and only a change returns the effect. This is the seam
+// that makes a setting take effect on the next turn.
+TEST_CASE("effects: a changed skill cap is published once, with its value") {
+    Model m;
+    m.d.persisted.max_skills = 500;
+    REQUIRE(m.published_max_skills == std::nullopt);
+
+    const Cmd seam = app::publish_derived(m, Cmd::none());
+
+    CHECK(agtest::fx::count<PublishSkillsCap>(seam) == 1);
+    const auto* e = agtest::fx::find<PublishSkillsCap>(seam);
+    REQUIRE(e != nullptr);
+    CHECK(e->max_skills == 500);
+    // The Model records what it published, so a second fold says nothing.
+    CHECK(m.published_max_skills == 500);
+    CHECK(agtest::fx::find<PublishSkillsCap>(
+              app::publish_derived(m, Cmd::none())) == nullptr);
+
+    // Clearing the setting is a CHANGE, not a no-op: the effect must carry
+    // nullopt so the slot goes back to "never set" and the default applies.
+    // A guard like `if (m.d.persisted.max_skills && …)` would silently keep
+    // the old cap here, which is why this half is pinned.
+    m.d.persisted.max_skills.reset();
+    const Cmd cleared = app::publish_derived(m, Cmd::none());
+    CHECK(agtest::fx::count<PublishSkillsCap>(cleared) == 1);
+    const auto* ce = agtest::fx::find<PublishSkillsCap>(cleared);
+    REQUIRE(ce != nullptr);
+    CHECK(ce->max_skills == std::nullopt);
+    CHECK(m.published_max_skills == std::nullopt);
+}

@@ -4,6 +4,16 @@ All notable changes to agentty. Versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- **The skill catalog cap is a setting.** `Settings → Skills` sets how many
+  skills the model is shown (default 64, clamped to 8–4096); `0` means
+  unlimited, which runs the walk to its 4096 ceiling — a bigger library is
+  reported as truncated, not as complete. `AGENTTY_MAX_SKILLS` still wins
+  over the setting, and a malformed value falls through to it rather than
+  to the default. The pane names the cap in force and where it came from
+  (`from AGENTTY_MAX_SKILLS`, `from settings`, `default`), and the Settings
+  hub has a Skills door.
+
 ### Changed
 - **One Auto-compact setting.** Settings → General had two rows, an on/off
   switch and *Compact at* (auto / 300k / 400k / 600k / near the window), and

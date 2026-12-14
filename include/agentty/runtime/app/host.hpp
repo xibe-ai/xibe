@@ -34,6 +34,7 @@
 #include "agentty/tool/subagent.hpp"            // PublishSubagent's target
 #include "agentty/tool/web_search_policy.hpp"       // PublishWebSearchPolicy's target
 #include "agentty/tool/tool_loading.hpp"            // PublishToolLoading's target
+#include "agentty/tool/skills.hpp"                  // PublishSkillsCap's target
 #include "agentty/tool/question_tool.hpp"           // PublishQuestions' target
 #include "agentty/io/clipboard.hpp"                 // PublishPasteConfig's target
 #include "agentty/tool/util/fs_helpers.hpp"
@@ -138,6 +139,10 @@ struct Host : maya::terminal_host<P> {
 
     // The question tool's switch: one atomic store the request builders read.
     void handle(PublishQuestions e) { tools::question_tool::install(e.on); }
+
+    // The skill catalog cap (Settings → Skills): one atomic swap the next
+    // discovery pass reads.
+    void handle(PublishSkillsCap e) { tools::skills::install_cap(e.max_skills); }
 
     // Credentials (see store_fx.hpp). Small local reads/writes, run in order
     // on the loop thread so the next fold's stream launch sees them.

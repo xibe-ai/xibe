@@ -462,6 +462,12 @@ inline auto visual_parts(const Skills& p) {
 }
 static_assert(visual::parts_cover_all<Skills>);
 
+inline auto visual_parts(const SkillsSettings& p) {
+    return std::make_tuple(visual::ref(static_cast<const WithFrom&>(p)),
+                           visual::ref(p.form), visual::ref(p.scroll));
+}
+static_assert(visual::parts_cover_all<SkillsSettings>);
+
 } // namespace agentty::ui::panel
 
 namespace agentty::tool_output {

@@ -1414,8 +1414,30 @@ int run_main(int argc, char** argv, const maya::unlocked& cap) {
     if (args.subcommand == "help")    { print_usage();   return 0; }
     if (args.subcommand == "version") { print_version(); return 0; }
     if (args.subcommand == "diagnostics") return cmd_diagnostics();
-    // The passphrase prompt reads /dev/tty. Ask it here, before any worker or
-    // the TUI owns the terminal, so it never races maya's input reader.
+
+    // The skill catalog cap (Settings → Skills) is installed ONCE, here: before
+    // every subcommand that can read the catalog (`skills` prints the cap and
+    // names the knob in force; `skill`, `mcp-serve`, `acp` and the headless
+    // path build catalogs too). Seeding only in the headless block below left
+    // `skills` on the default, so it reported a cap and a fix that were not
+    // the user's. Deliberately AFTER the three returns above: seed_cap reads
+    // settings.json, which loads provider keys and can therefore unseal the
+    // credential vault — a /dev/tty passphrase prompt or an Argon2 derive — and
+    // `--version`/`--help` must not do that. (They are not I/O-free: parse_args
+    // has already written usage on a parse error, and the AGT_LOG startup
+    // banner above writes before these returns. The invariant is narrower and
+    // is the one that matters: no vault unseal and no /dev/tty prompt.)
+    // Idempotent (seed_cap returns early when a cap is installed), so the
+    // headless call further down is free.
+    tools::skills::seed_cap(::agentty::IoAccess::grant());
+
+    // The passphrase prompt reads /dev/tty. Ask it here, so it lands before the
+    // TUI starts and before any worker that could consume input — maya's input
+    // reader does not exist yet at this point. This is NOT "before anything
+    // owns the terminal": seed_cap immediately above may already have prompted
+    // on /dev/tty (settings.json can be sealed), which is precisely why the
+    // --version/--help returns sit above BOTH calls. The ordering that matters
+    // is: any /dev/tty prompt happens before the TUI, and never after it.
     (void)auth::crypt::passphrase_active();
     if (args.subcommand == "update") {
         const bool check_only = args.update_check_only;
@@ -2145,6 +2167,11 @@ int run_main(int argc, char** argv, const maya::unlocked& cap) {
             tools::web_search_policy::seed(::agentty::IoAccess::grant());
             // Same for MCP tool loading (#98).
             tools::tool_loading::seed(::agentty::IoAccess::grant());
+            // Same for the skill catalog cap (Settings → Skills): no Model to
+            // publish it, so read it from settings once. Already seeded above
+            // for every subcommand; this is the belt-and-braces call the
+            // plan names, and seed_cap's guard makes it a no-op.
+            tools::skills::seed_cap(::agentty::IoAccess::grant());
             // Falls back to the provider's static seed when auth is empty or
             // the network is unreachable, so an offline run still gets a
             // floor. Wrapped anyway: a catalog fetch must never be the thing

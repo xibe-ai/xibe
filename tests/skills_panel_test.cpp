@@ -50,6 +50,19 @@ void write_skill(const fs::path& dir, const std::string& body) {
     std::ofstream(dir / "SKILL.md") << body;
 }
 
+// The single painted LINE containing `needle`, or empty. Assertions about
+// what a header line SAYS belong on that line: a frame-wide absence holds
+// only until some unrelated row starts using the same word.
+std::string line_of(const std::string& frame, const char* needle) {
+    const auto at = frame.find(needle);
+    if (at == std::string::npos) return {};
+    const auto b = frame.rfind('\n', at);
+    const auto e = frame.find('\n', at);
+    return frame.substr(b == std::string::npos ? 0 : b + 1,
+                        (e == std::string::npos ? frame.size() : e)
+                            - (b == std::string::npos ? 0 : b + 1));
+}
+
 } // namespace
 
 int main() {
@@ -184,22 +197,49 @@ int main() {
     // the original one: a capped catalog reads as a complete library. So
     // inject a capped library (all rows, five more on disk) and assert the
     // painted bytes say so, plus the knob that fixes it.
-    {
+    //
+    // WHICH knob is the second half. The cap resolves env ▷ setting ▷
+    // default, and naming the wrong one sends the reader to a knob that is
+    // not in force — a user who set this in Settings → Skills does not have
+    // an AGENTTY_MAX_SKILLS to raise. So the same capped library is painted
+    // twice, differing only in the reported source.
+    const auto paint_capped = [](tools::skills::CapSource src) {
         Library capped_lib = agentty::read_library(::agentty::IoAccess::grant());
         capped_lib.skills_catalog = tools::skills::CatalogStats{
-            .cataloged = capped_lib.skills.size(),
-            .installed = capped_lib.skills.size() + 5,
-            .cap       = capped_lib.skills.size(),
+            .cataloged  = capped_lib.skills.size(),
+            .installed  = capped_lib.skills.size() + 5,
+            .cap        = capped_lib.skills.size(),
+            .cap_source = src,
         };
         Model m1;
         auto [lm, _c6] = app::update(
             std::move(m1), Msg{LibraryLoaded{std::move(capped_lib)}});
         auto [capped, _c7] = app::update(std::move(lm), Msg{OpenSkills{}});
-        const auto painted = maya::render_to_string(ui::skills_panel(capped), 100);
+        return maya::render_to_string(ui::skills_panel(capped), 100);
+    };
+    {
+        const auto painted = paint_capped(tools::skills::CapSource::Settings);
         check(painted.find("5 skills over the cap of") != std::string::npos,
               "the panel says how many skills the cap is hiding");
+        check(painted.find("Settings") != std::string::npos,
+              "…and names the setting that raises the cap");
+        check(painted.find("AGENTTY_MAX_SKILLS") == std::string::npos,
+              "…and not the env var, which is not what is in force");
+    }
+    {
+        const auto painted = paint_capped(tools::skills::CapSource::Env);
         check(painted.find("AGENTTY_MAX_SKILLS") != std::string::npos,
-              "…and names the knob that raises the cap");
+              "with the env var in force the panel names the env var");
+        // NARROWED to the fix line, not the whole frame. "Settings" appears
+        // nowhere else in this panel TODAY, so a frame-wide absence holds —
+        // but only until the panel family grows a Settings affordance, which
+        // would then break this for a reason that has nothing to do with the
+        // knob the cap came from. The claim is about ONE line: the cap line
+        // must name the env var and not the setting the env var overrides.
+        const auto cap_line = line_of(painted, "over the cap of");
+        check(cap_line.find("AGENTTY_MAX_SKILLS") != std::string::npos
+                  && cap_line.find("Settings") == std::string::npos,
+              "…and on that line, not the setting the env var is overriding");
     }
 
     // ── Broken files are not a cap problem ────────────────────────────
@@ -315,6 +355,37 @@ int main() {
               "…and keeps its footer on the bottom edge");
         check(capped_text.find("over the cap") != std::string::npos,
               "…while still saying what it hides");
+    }
+
+    // ── A walk that stopped is NOT a complete catalog ─────────────────
+    // The failure the whole feature exists to prevent, at the one point it
+    // was still reachable: cap == kMaxSkillCount ("unlimited") with a
+    // library bigger than the walk bound. Nothing is over_cap, because the
+    // cap was never hit — the WALK was — so skipped() is 0 and the panel
+    // used to report a complete catalog for a truncated one.
+    {
+        Library lib = agentty::read_library(::agentty::IoAccess::grant());
+        lib.skills_catalog = tools::skills::CatalogStats{
+            .cataloged  = tools::skills::kMaxSkillCount,
+            .installed  = tools::skills::kMaxSkillCount,   // == cataloged: nothing over the cap
+            .cap        = tools::skills::kMaxSkillCount,
+            .uncounted  = 1,
+        };
+        Model mw;
+        auto [lw, _w1] = app::update(
+            std::move(mw), Msg{LibraryLoaded{std::move(lib)}});
+        auto [wc, _w2] = app::update(std::move(lw), Msg{OpenSkills{}});
+        const auto* wp = wc.ui.panel.get<pn::Skills>();
+        check(wp != nullptr && !wp->capped() && wp->catalog.skipped() == 0,
+              "nothing is over the cap when the WALK is what stopped");
+        check(wp != nullptr && wp->incomplete(),
+              "…but the panel still knows the catalog is truncated");
+        const auto painted = maya::render_to_string(ui::skills_panel(wc), 120);
+        check(painted.find("the walk stops at "
+                          + std::to_string(tools::skills::kMaxSkillCount)) != std::string::npos,
+              "…and says the walk, not the cap, is what is hiding them");
+        check(painted.find("at least 1 per truncated root") != std::string::npos,
+              "…with the missing count stated as a floor, not a total");
     }
 
     auto [moved, _c2] = app::update(std::move(opened), Msg{SkillsMove{+1}});

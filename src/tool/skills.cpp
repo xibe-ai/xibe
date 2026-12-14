@@ -13,6 +13,7 @@
 #include "agentty/util/capped_read.hpp"   // the one capped-read primitive
 #include "agentty/tool/util/fs_helpers.hpp"
 #include "agentty/domain/prefill_config.hpp"   // escape_closing_tags
+#include "agentty/io/persistence.hpp"            // load_settings (the cap slot's seed)
 #include "agentty/util/dbglog.hpp"
 
 #include <algorithm>
@@ -58,8 +59,8 @@ std::atomic<std::size_t>& cap_resolutions() noexcept {
 //
 // Clamped to [8, 4096]: below 8 the catalog loses the trade that
 // motivated the cap (the listing is worth its context), above 4096 it
-// no longer protects the system prompt at all. A malformed value keeps
-// the default (matches bridge.cpp's env parsing) with a dbglog
+// no longer protects the system prompt at all. A malformed value falls
+// through to the installed setting, then to the default, with a dbglog
 // breadcrumb.
 //
 // RESOLVED ONCE PER DISCOVERY PASS, then threaded through — not read
@@ -88,31 +89,52 @@ std::atomic<std::size_t>& cap_resolutions() noexcept {
 // walk as well, which is exactly why "how many are installed" had no answer
 // — a walk that stops at 64 cannot count 185.
 //
-// The hard ceiling on BOTH axes of discovery: the largest catalog cap the
-// env var accepts, and the bound on the walk that COUNTS candidates.
-//
-// Counting is why this exists. "How many skills are installed" cannot be
-// answered from a walk that stops at the catalog cap, so the walk is bounded
-// by this instead while the PARSE still stops at `cap`. 4096 is the same
-// ceiling AGENTTY_MAX_SKILLS is clamped to, so the count and the largest
-// legal catalog agree.
-constexpr std::size_t kMaxSkillCount = 4096;
+// The hard ceiling on BOTH axes of discovery (kMaxSkillCount, header): the
+// largest catalog cap that can be set, and the bound on the walk that COUNTS
+// candidates. Counting is why it exists — "how many skills are installed"
+// cannot be answered from a walk that stops at the catalog cap.
 
-[[nodiscard]] std::size_t resolve_catalog_cap() noexcept {
-    cap_resolutions().fetch_add(1, std::memory_order_relaxed);
+// Settings → Skills installs here; seed_cap fills it once from settings.json.
+// Atomic pointer swap, same shape as discovery() below and registry::catalog()
+// (src/tool/registry.cpp): the turn workers read it without a lock and a change
+// is visible to the next discovery pass.
+//
+// Leaked on purpose, like registry's slots: a turn worker abandoned at the
+// shutdown grace may still resolve the cap while statics are torn down.
+maya::published<const std::optional<std::size_t>>& cap_slot() {
+    static auto* s = new maya::published<const std::optional<std::size_t>>;
+    return *s;
+}
+
+// The resolution, WITHOUT the counter — shared by current_cap() and by the
+// counting resolve_catalog_cap() below, so the two can never disagree about
+// the order or the clamping.
+[[nodiscard]] ResolvedCap compute_cap() noexcept {
     if (const char* e = std::getenv("AGENTTY_MAX_SKILLS"); e && e[0]) {
         const char* end = e + std::strlen(e);
         std::size_t v   = 0;
         const auto [ptr, ec] = std::from_chars(e, end, v);
         if (ec == std::errc{} && ptr == end) {
-            if (v < 8)    return std::size_t{8};
-            if (v > kMaxSkillCount) return kMaxSkillCount;
-            return v;
+            if (v < 8)    return {std::size_t{8}, CapSource::Env};
+            if (v > kMaxSkillCount) return {kMaxSkillCount, CapSource::Env};
+            return {v, CapSource::Env};
         }
         agentty::util::dbglog("skills.catalog_cap.env",
-                              "AGENTTY_MAX_SKILLS: not a positive integer — using default");
+                              "AGENTTY_MAX_SKILLS: not a positive integer — ignoring it");
+        // Fall THROUGH to the slot: a typo must not override what the user set
+        // in Settings → Skills. With nothing installed this lands on the
+        // default, so the message must not claim the setting is in force.
     }
-    return kMaxSkills;
+    if (const auto inst = installed_cap(); inst) {
+        if (*inst == 0) return {kMaxSkillCount, CapSource::Settings};
+        return {std::clamp(*inst, std::size_t{8}, kMaxSkillCount), CapSource::Settings};
+    }
+    return {kMaxSkills, CapSource::Default};
+}
+
+[[nodiscard]] ResolvedCap resolve_catalog_cap() noexcept {
+    cap_resolutions().fetch_add(1, std::memory_order_relaxed);
+    return compute_cap();
 }
 
 [[nodiscard]] fs::path home_dir() noexcept {
@@ -355,6 +377,8 @@ void enumerate_resources(const fs::path& dir, std::vector<std::string>& out) {
 // Counts what this root could not catalog, by cause — each has a different
 // remedy, so they are never lumped together:
 //   over_cap    legal skills the CAP turned away: raise AGENTTY_MAX_SKILLS.
+//   uncounted   candidates past kMaxSkillCount the walk never reached: a
+//               FLOOR, since what it did not collect was never examined.
 //   unreadable  a SKILL.md that could not be read, was empty, or declared an
 //               empty name: fix the file. Nothing else reports these.
 // Shadowed copies go to `shadows`; oversized files become reporting stubs in
@@ -362,6 +386,7 @@ void enumerate_resources(const fs::path& dir, std::vector<std::string>& out) {
 // the model can never be offered must not take a real skill's slot.
 struct ScanCounts {
     std::size_t over_cap   = 0;
+    std::size_t uncounted  = 0;
     std::size_t unreadable = 0;
 };
 ScanCounts scan_root(Io io, const fs::path& root, const std::string& source,
@@ -387,19 +412,46 @@ ScanCounts scan_root(Io io, const fs::path& root, const std::string& source,
     //
     // The walk is BOUNDED on both axes. Depth stops at kMaxSkillDepth
     // (group folders organize a library; they do not nest arbitrarily),
-    // and the collection stops at kMaxSkillCount. Without a second bound
-    // the cap applied to the RESULT but not the WORK: a skills root that
-    // happened to contain a large tree was traversed in full on every
-    // cache miss.
+    // and the collection stops once kMaxSkillCount CANDIDATES are collected.
     //
-    // That bound is the COUNT ceiling, not `cap`, because the headline this
+    // Be precise about what that second bound buys, because it is less than it
+    // looks: it stops the walk once the catalog is full, and nothing more. A
+    // library of a few hundred skills is BELOW the bound, so it is walked to
+    // the end on every cache miss — the ceiling is not a breadth guarantee for
+    // an ordinary tree. It does NOT bound the WORK for a root that holds at
+    // least kMaxSkillCount candidates AND a large non-skill subtree — those
+    // entries are still visited in full on every PASS-2 cache miss, because a
+    // non-candidate may never end the walk (ending it there is how a truncated
+    // catalog came to read as complete; see the loop below). An entry-visit
+    // budget would fix that shape, and is deliberately not added: a new constant
+    // for one pathological tree is not worth it. Say so here rather than
+    // implying a breadth guarantee the code does not make.
+    //
+    // The bound is the COUNT ceiling, not `cap`, because the headline this
     // walk feeds ("N of M catalogued") has to see every candidate to be
     // honest. Parsing still stops at `cap` — the loop below skips the read
     // once the catalog is full — so a raised ceiling costs directory
     // entries, not file reads.
+    //
+    // A walk that STOPS at the ceiling must say so. At cap == kMaxSkillCount
+    // (a setting of 0, "unlimited") nothing is over_cap while the catalog is
+    // still truncated, so without this the panel reports a COMPLETE catalog
+    // for a library larger than the bound — a capped catalog reading as a
+    // complete one, which is the failure the whole feature exists to prevent.
     std::vector<fs::path> mds;
+    bool                  walk_truncated = false;
     auto opts = fs::directory_options::skip_permission_denied;
     fs::recursive_directory_iterator it(root, opts, ec), end;
+    // The per-entry probes below get their OWN error_code. They used to share
+    // `ec` with the iterator, which is a silent truncation: one transient
+    // stat failure on an entry (`is_directory`/`is_regular_file`/`is_symlink`
+    // all set it) left `ec` set, so the loop CONDITION ended the walk with
+    // `walk_truncated` false and `uncounted` 0 — a truncated catalog reported
+    // as complete, the exact failure the uncounted contract exists to catch.
+    // `ec` now belongs to the iterator alone: `increment` is the only thing
+    // that sets it, and a set `ec` after the loop means the walk did not reach
+    // the end.
+    std::error_code entry_ec;
     for (; !ec && it != end; it.increment(ec)) {
         // depth() is 0 for entries directly in the root, so a skill dir at
         // depth d has its SKILL.md at d+1. Stop DESCENDING past the depth
@@ -407,21 +459,42 @@ ScanCounts scan_root(Io io, const fs::path& root, const std::string& source,
         // need visiting.
         if (it.depth() >= static_cast<int>(kMaxSkillDepth))
             it.disable_recursion_pending();
-        if (mds.size() >= kMaxSkillCount) break;
-        if (it->is_directory(ec)) {
+        // The bound is applied AT THE CANDIDATE SITES below, never at the top
+        // of the loop. A break on "the count is full" alone would fire on the
+        // first entry visited after the bound whatever it was, so a trailing
+        // README.md, a stray file or an unsorted `.git` would end the walk and
+        // the panel would call a COMPLETE catalog truncated — the inverse of
+        // the failure this flag exists to catch. Judging the entry instead
+        // trades that false alarm for a worse bug: with 5000 candidates and a
+        // non-candidate landing right after the 4096th, the walk stops, the
+        // flag stays false, and a truncated catalog reads as complete. Only a
+        // CANDIDATE past the bound may end the walk, and only then is the
+        // truncation real. Order-independent in both directions.
+        if (it->is_directory(entry_ec)) {
             auto fname = it->path().filename().string();
             if (!fname.empty() && fname.front() == '.') {
                 it.disable_recursion_pending();
                 continue;
             }
-            if (it->is_symlink(ec)) {
+            if (it->is_symlink(entry_ec)) {
                 fs::path md = it->path() / "SKILL.md";
-                if (fs::is_regular_file(md, ec)) mds.push_back(std::move(md));
+                if (fs::is_regular_file(md, entry_ec)) {
+                    if (mds.size() >= kMaxSkillCount) {
+                        walk_truncated = true;
+                        break;
+                    }
+                    mds.push_back(std::move(md));
+                }
             }
             continue;
         }
-        if (it->is_regular_file(ec) && it->path().filename() == "SKILL.md")
+        if (it->is_regular_file(entry_ec) && it->path().filename() == "SKILL.md") {
+            if (mds.size() >= kMaxSkillCount) {
+                walk_truncated = true;
+                break;
+            }
             mds.push_back(it->path());
+        }
     }
     // Visit SHALLOWEST-FIRST, then lexicographically within a depth.
     //
@@ -451,6 +524,20 @@ ScanCounts scan_root(Io io, const fs::path& root, const std::string& source,
     mds.erase(std::unique(mds.begin(), mds.end()), mds.end());
 
     ScanCounts counts;
+    // The walk stopped at its bound with entries still unvisited. Reported as
+    // a floor: everything past the break is unexamined, so the only honest
+    // number is "at least one more".
+    if (walk_truncated) ++counts.uncounted;
+    // …and the other way it can stop short: the ITERATOR itself failed. `ec`
+    // here is increment()'s alone, so a set value means the walk did not reach
+    // the end of the tree — a truncated catalog, not a complete one. Same
+    // bucket as the ceiling (both are "this root holds more than we counted"),
+    // because the caller's honest answer is identical: the number is a floor.
+    if (ec) {
+        ++counts.uncounted;
+        agentty::util::dbglog("skills.walk",
+                              "directory walk stopped early: " + ec.message());
+    }
     // Loadable skills already in `out` (earlier roots included). Counted once
     // here and kept current below, never re-scanned per entry.
     std::size_t loaded = static_cast<std::size_t>(std::ranges::count_if(
@@ -570,8 +657,14 @@ struct Discovery {
     // an unchanged tree still costs zero, and a reader that wants the
     // headline never re-walks.
     std::size_t           over_cap   = 0;
+    std::size_t           uncounted  = 0;
     std::size_t           unreadable = 0;
     std::size_t           cap        = 0;
+    // Where `cap` came from: env, the installed setting, or the default. The
+    // pane names the knob in force, and a report that says "raise
+    // AGENTTY_MAX_SKILLS" to a user who set this in Settings → Skills sends
+    // them to the wrong place.
+    CapSource             cap_source = CapSource::Default;
     std::string           sig = "\x01uninit";
     std::uint64_t         generation = 0;   // bumped on every rescan
 };
@@ -584,6 +677,48 @@ maya::published<const Discovery>& discovery() {
 
 std::size_t debug_cap_resolutions() noexcept {
     return cap_resolutions().load(std::memory_order_relaxed);
+}
+
+std::optional<std::size_t> installed_cap() {
+    const auto s = cap_slot().current();
+    return s ? *s : std::optional<std::size_t>{};
+}
+
+void install_cap(std::optional<std::size_t> n) {
+    cap_slot().publish(std::make_shared<const std::optional<std::size_t>>(std::move(n)));
+}
+
+ResolvedCap current_cap() noexcept {
+    return compute_cap();
+}
+
+std::string cap_display(std::size_t cap, CapSource source,
+                        std::optional<std::size_t> installed) {
+    // "Unlimited" is the INSTALLED 0, and only the setting can be it: the env
+    // var wins over the setting, so an env-sourced cap is never this one. The
+    // resolved number cannot say it — compute_cap() maps the 0 to
+    // kMaxSkillCount, so the resolved cap alone would print 4096 for a bound
+    // nobody chose.
+    if (source == CapSource::Settings && installed && *installed == 0)
+        return "unlimited";
+    return std::to_string(cap);
+}
+
+void seed_cap(Io io) {
+    // Only when nothing is installed: the pane installs directly, and a re-seed
+    // must never overwrite what the user just chose.
+    if (installed_cap()) return;
+    std::optional<std::size_t> n;
+    try {
+        n = persistence::load_settings(io).max_skills;
+    } catch (const std::exception& e) {
+        agentty::util::dbglog("skills.cap_seed", e.what());
+    } catch (...) {
+        agentty::util::dbglog("skills.cap_seed", "non-std exception");
+    }
+    // Absent settings means "never set", which is not a value to install: the
+    // default applies, and a later seed may still find one.
+    if (n) install_cap(n);
 }
 
 // Stat-only pass: the mtime/size fingerprint of one root, WITHOUT reading
@@ -699,7 +834,8 @@ std::vector<Skill> all(Io io) {
     // shares this value, so the environment
     // cannot change the answer part-way through a discovery, and a
     // malformed value logs its breadcrumb exactly once.
-    const std::size_t cap = resolve_catalog_cap();
+    const ResolvedCap resolved = resolve_catalog_cap();
+    const std::size_t cap      = resolved.cap;
 
     // Precedence order comes from scope::plan (Locus-major, Dialect-minor):
     // project .agentty ▷ .agents ▷ .claude ▷ user .agentty ▷ .agents ▷
@@ -733,7 +869,15 @@ std::vector<Skill> all(Io io) {
     // between calls in the same process. Keying on files alone meant a cap
     // change returned the previous list — caught by skills_engine_test,
     // which flips the env var and re-reads all().
-    sig += "#cap=" + std::to_string(cap);
+    //
+    // The SOURCE is part of the key too: two different knobs can resolve to
+    // the same number (env 200 with setting 200; env unset after an env run;
+    // a setting changed to exactly the default), and a sig hit returns the
+    // cached Discovery verbatim — including its cap_source. Without this, a
+    // cached Env/Default source survives a knob change and catalog_problems
+    // names the wrong knob.
+    sig += "#cap=" + std::to_string(cap)
+         + "#src=" + std::to_string(static_cast<unsigned>(resolved.source));
 
     if (const auto cur = discovery().current(); cur && cur->sig == sig) return cur->skills;
 
@@ -746,9 +890,11 @@ std::vector<Skill> all(Io io) {
                       std::string{scope::to_string(src.locus)},
                       cap, fresh.skills, parse_sig, fresh.shadows);
         fresh.over_cap   += c.over_cap;
+        fresh.uncounted  += c.uncounted;
         fresh.unreadable += c.unreadable;
     }
     fresh.cap = cap;
+    fresh.cap_source = resolved.source;
     fresh.sig = sig;
     std::vector<Skill> out = fresh.skills;
     // Publish with the next generation; retried if a racing scan got in first.
@@ -779,7 +925,9 @@ CatalogStats catalog_stats(Io io) {
             d->skills, [](const Skill& k) { return k.oversized_bytes > 0; }));
         st.cataloged  = d->skills.size() - st.oversized;
         st.installed  = st.cataloged + d->over_cap;
+        st.uncounted  = d->uncounted;
         st.cap        = d->cap;
+        st.cap_source = d->cap_source;
         st.shadowed   = d->shadows.size();
         st.unreadable = d->unreadable;
     }
@@ -791,10 +939,43 @@ std::vector<CatalogProblem> catalog_problems(const CatalogStats& st) {
     auto n = [](std::size_t k, const char* one, const char* many) {
         return std::to_string(k) + " " + (k == 1 ? one : many);
     };
-    if (st.skipped() > 0)
+    if (st.skipped() > 0) {
+        // Name the knob that is ACTUALLY in force. The cap resolves
+        // env ▷ setting ▷ default, so "raise AGENTTY_MAX_SKILLS" is only the
+        // right advice when the env var is what set it — otherwise it sends
+        // the reader to a knob that is not theirs to turn.
+        //
+        // The default branch is BUILT, not a literal: the number it quotes is
+        // kMaxSkills, and advice that hardcoded 64 would keep saying 64 after
+        // the constant moved.
+        const std::string fix =
+            st.cap_source == CapSource::Env      ? std::string{"raise it: AGENTTY_MAX_SKILLS=<n>"}
+          : st.cap_source == CapSource::Settings ? std::string{"raise it: Settings \xe2\x86\x92 Skills"}
+          : "raise it: Settings \xe2\x86\x92 Skills (default "
+                + std::to_string(kMaxSkills) + ")";
         out.push_back({n(st.skipped(), "skill", "skills") + " over the cap of "
-                           + std::to_string(st.cap),
-                       "raise it: AGENTTY_MAX_SKILLS=<n>", true});
+                           + cap_display(st.cap, st.cap_source, installed_cap()),
+                       fix, true});
+    }
+    if (st.uncounted > 0) {
+        // The walk stopped at kMaxSkillCount with a CANDIDATE still to collect,
+        // so `installed` is a floor and the catalog is truncated whatever the
+        // cap says. No knob raises this bound, so the fix names the shape of
+        // the limit instead of pretending a setting exists.
+        //
+        // The number is a ROOT count in BOTH halves. Printing it as a skill
+        // count ("at least 1 more not counted") understated a 5000-skill
+        // library by ~900 and invited the reader to look for one missing
+        // skill. The per-root figure is a hardcoded 1, NOT st.uncounted: with
+        // two truncated roots "at least 2 per truncated root" would claim >=2
+        // missing in EACH root, which the walk never established — it only
+        // knows each root holds at least one more.
+        out.push_back({n(st.uncounted, "root holds", "roots hold")
+                           + " more skills than the walk counted",
+                       "at least 1 per truncated root \xc2\xb7 the walk stops at "
+                           + std::to_string(kMaxSkillCount),
+                       true});
+    }
     if (st.oversized > 0)
         out.push_back({n(st.oversized, "SKILL.md", "SKILL.md files") + " too large to load",
                        "move detail into references/", false});
@@ -1183,7 +1364,11 @@ int cmd_skills(Io io) {
     // the failure mode that sends people looking for a skill they installed
     // and cannot see. Every cause names its own fix.
     const auto st = catalog_stats(io);
-    std::printf("%zu skill(s) cataloged \xc2\xb7 cap %zu\n", st.cataloged, st.cap);
+    // The cap the way a person reads it: an engaged 0 prints "unlimited" here,
+    // exactly as the Skills pane one keystroke away does. Printing the resolved
+    // 4096 said the opposite of the pane for the same setting.
+    std::printf("%zu skill(s) cataloged \xc2\xb7 cap %s\n", st.cataloged,
+                cap_display(st.cap, st.cap_source, installed_cap()).c_str());
     for (const auto& p : catalog_problems(st))
         std::printf("  %s \xc2\xb7 %s\n", p.what.c_str(), p.fix.c_str());
     std::printf("%zu skill(s), %d warning(s)\n", sk.size(), dirty);

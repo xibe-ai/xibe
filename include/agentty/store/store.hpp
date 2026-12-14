@@ -283,6 +283,11 @@ struct Settings {
     // tool_search; auto picks lean for small and local models. Empty = auto.
     std::string tool_profile;
 
+    // Skill catalog cap (Settings → Skills). nullopt = never set, so the
+    // default (skills::kMaxSkills, 64) applies; 0 = unlimited. AGENTTY_MAX_SKILLS
+    // still overrides this, exactly like AGENTTY_TOOL_PROFILE does.
+    std::optional<std::size_t> max_skills;
+
     // How Ctrl+V and `agentty paste` read the clipboard (Settings → Paste).
     // Registry rows like web_search: shipped defaults ARE "never touched",
     // and save writes only rows that moved off their default.

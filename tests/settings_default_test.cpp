@@ -54,6 +54,8 @@ TEST_CASE("settings defaults + persistence round-trip") {
     // (1) The struct default — the value a default-constructed Settings holds.
     check(store::Settings{}.profile == Profile::Write,
           "Settings{}.profile defaults to Write");
+    check(store::Settings{}.max_skills == std::nullopt,
+          "Settings{}.max_skills defaults to unset (the catalog default applies)");
 
     // (2) Fresh install: nothing persisted yet → load falls back to Write.
     check(!fs::exists(settings_json), "no settings.json present (fresh install)");

@@ -240,7 +240,7 @@ Put a `SKILL.md` in a repo, declare what it does, and tell people to clone it an
 
 - **A skill is instructions, not sandboxed code.** `effects:` tells you what the author *said*. It doesn't enforce anything. What actually limits a tool run is the [sandbox](/docs/sandboxing) and the permission profile.
 - **Screening can be evaded.** See the warning above.
-- **Skills cost context.** Every skill takes a slot in the catalog (`AGENTTY_MAX_SKILLS`, default 64) and tokens on every turn. Install what you use.
+- **Skills cost context.** Every skill takes a slot in the catalog (`Settings → Skills`, default 64; `0` = unlimited) and tokens on every turn. Install what you use.
 - **There's no "trust all skills" switch**, anywhere. It would become step one of every install guide.
 - **`!`-context lines don't run.** agentty doesn't support dynamic-context commands. A ported skill that has them gets a note saying those lines do nothing here.
 

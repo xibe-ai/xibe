@@ -14,6 +14,7 @@
 #include "agentty/runtime/app/subscribe.hpp"
 #include "agentty/runtime/app/update.hpp"
 #include "agentty/runtime/panel/form.hpp"
+#include "agentty/runtime/panel/nav.hpp"
 #include "agentty/runtime/panel/rag.hpp"
 #include "agentty/runtime/panel/settings/categories.hpp"
 #include "agentty/runtime/panel/settings/items.hpp"
@@ -25,11 +26,17 @@
 
 #include <maya/terminal/input.hpp>
 
+#include <concepts>
+#include <cstdlib>
 #include <functional>
+#include <optional>
 #include <string>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace pn = agentty::ui::panel;
+namespace se = agentty::settings;
 using namespace agentty;
 
 namespace {
@@ -210,6 +217,7 @@ TEST_CASE("settings rows: a paste lands in the open pane, never the composer") {
     CHECK_MESSAGE(composer_after(Msg{OpenSmartMode{}}), "Smart Mode");
     CHECK_MESSAGE(composer_after(Msg{OpenRag{}}), "RAG");
     CHECK_MESSAGE(composer_after(Msg{OpenWebSearch{}}), "Web Search");
+    CHECK_MESSAGE(composer_after(Msg{OpenSkillsSettings{}}), "Skills");
 }
 
 TEST_CASE("lists: a single step wraps, a page step stops at the end") {
@@ -296,6 +304,7 @@ TEST_CASE("settings search: every indexed row exists in the pane it names") {
                  : h.pane == P::Sandbox    ? Msg{OpenSandbox{h.row}}
                  : h.pane == P::Paste      ? Msg{OpenPasteSettings{h.row}}
                  : h.pane == P::Prefill    ? Msg{OpenPrefill{h.row}}
+                 : h.pane == P::Skills     ? Msg{OpenSkillsSettings{h.row}}
                                            : Msg{OpenWebSearch{h.row}};
         m = app::update(std::move(m), std::move(open)).first;
         const form::Form* f = nullptr;
@@ -305,11 +314,335 @@ TEST_CASE("settings search: every indexed row exists in the pane it names") {
         if (auto* x = m.ui.panel.get<pn::Sandbox>())    f = &x->pane.form;
         if (auto* x = m.ui.panel.get<pn::WebSearch>())  f = &x->form;
         if (auto* x = m.ui.panel.get<pn::PasteSettings>()) f = &x->form;
+        if (auto* x = m.ui.panel.get<pn::SkillsSettings>()) f = &x->form;
         if (auto* x = m.ui.panel.get<pn::Prefill>())    f = &x->form;
         REQUIRE(f != nullptr);
         REQUIRE(f->focused() != nullptr);
         CHECK_MESSAGE(f->focused()->id == h.row,
                       settings::pane_label(h.pane) << " / " << h.row);
+    }
+}
+
+TEST_CASE("settings: Esc closes the Skills pane, and close_msg names it") {
+    // The pane is its own slot (NOT the read-only viewer), so it needs its own
+    // close message — a NoOp here would leave the modal trapping the user.
+    install_stub_deps();
+    CHECK(std::holds_alternative<msg::SkillsSettingsMsg>(
+        pn::close_msg(pn::Kind::SkillsSettings)));
+
+    Model m = app::update(Model{}, Msg{OpenSkillsSettings{}}).first;
+    REQUIRE(m.ui.panel.get<pn::SkillsSettings>() != nullptr);
+    CHECK(pn::top(m) == pn::Kind::SkillsSettings);
+
+    // Esc through the real key path, not the message: the routing arm and
+    // the escape guarantee both have to be there.
+    m = press(std::move(m), sk(maya::SpecialKey::Escape));
+    CHECK(m.ui.panel.get<pn::SkillsSettings>() == nullptr);
+}
+
+// Does the Cmd carry a TASK? `cmd::load_library()` is an io_task_isolated
+// (cmd_factory.cpp:3109) and fx:: has no accessor for tasks (agtest_fx.hpp
+// covers effects only), so walk the Cmd here. A task payload is recognised by
+// SHAPE — it holds a `thunk` and a `where` — rather than by naming its type:
+// tests/lint/layering.cmake forbids agentty's tree (tests included) from
+// mentioning the runtime under maya.
+bool has_task(const Cmd& c) {
+    return std::visit([]<class X>(const X& x) -> bool {
+        using U = std::remove_cvref_t<X>;
+        if constexpr (std::same_as<U, Cmd::Batch>) {
+            for (const auto& inner : x.cmds)
+                if (has_task(inner)) return true;
+            return false;
+        } else if constexpr (requires { x.thunk; x.where; }) {
+            return true;
+        } else {
+            return false;
+        }
+    }, c.inner);
+}
+
+// ── Settings → Skills: the catalog cap row ───────────────────────────────
+
+namespace {
+
+// nullptr removes the variable (an empty value is what the CRT calls removal).
+void set_cap_env(const char* v) {
+#if MAYA_OS_WINDOWS
+    _putenv_s("AGENTTY_MAX_SKILLS", v ? v : "");
+#else
+    if (v) setenv("AGENTTY_MAX_SKILLS", v, 1);
+    else   unsetenv("AGENTTY_MAX_SKILLS");
+#endif
+}
+
+// This shell exports AGENTTY_MAX_SKILLS=500 and compute_cap() reads it LIVE,
+// so any case about the DEFAULT has to take it off the process and put it
+// back (precedent: tests/agents_md_test.cpp:416-429).
+struct EnvCapRestore {
+    bool        had = false;
+    std::string val;
+    EnvCapRestore() {
+        const char* e = std::getenv("AGENTTY_MAX_SKILLS");
+        had = e != nullptr;
+        if (had) val = e;
+        set_cap_env(nullptr);
+    }
+    ~EnvCapRestore() { set_cap_env(had ? val.c_str() : nullptr); }
+};
+
+// The installed cap slot is process-global too (agtest_fx.hpp:141 installs
+// into it and never restores), so a case that folds PublishSkillsCap through
+// fx::run puts it back on the way out.
+struct InstalledCapRestore {
+    std::optional<std::size_t> was = tools::skills::installed_cap();
+    ~InstalledCapRestore() { tools::skills::install_cap(was); }
+};
+
+// The Number row of the Skills pane's form.
+const form::field::Number* cap_number(const Model& m) {
+    const auto* o = m.ui.panel.get<pn::SkillsSettings>();
+    if (!o) return nullptr;
+    const auto* f = o->form.find("max_skills");
+    if (!f) return nullptr;
+    return std::get_if<form::field::Number>(&f->value);
+}
+
+// Type digits into the focused Number row and LEAVE the field: a Number row
+// only settles on leave_edit (form_keys.cpp:156-164), so typing alone leaves
+// applied.settled < 0 and nothing commits. Returns false when the Enter never
+// routed to the pane, so a routing failure fails AS a routing failure rather
+// than as a misleading `has_value()` on a value nothing wrote.
+bool type_cap(Model& m, Cmd& out, const std::string& digits) {
+    for (char c : digits) m = press(std::move(m), ch(static_cast<char32_t>(c)));
+    auto msg = app::on_key(m, sk(maya::SpecialKey::Enter));
+    if (!msg) return false;
+    auto [next, cmd] = app::update(std::move(m), std::move(*msg));
+    m   = std::move(next);
+    out = std::move(cmd);
+    return true;
+}
+
+}  // namespace
+
+TEST_CASE("settings: the Skills pane has a max_skills row at the default") {
+    install_stub_deps();
+    EnvCapRestore env;
+    Model m = app::update(Model{}, Msg{OpenSkillsSettings{}}).first;
+    const auto* n = cap_number(m);
+    REQUIRE(n != nullptr);
+    CHECK(n->value == 64);                       // tools::skills::kMaxSkills
+    CHECK(n->min == 0);
+    CHECK(n->max == 4096);                       // tools::skills::kMaxSkillCount
+}
+
+TEST_CASE("settings: the Skills cap row persists, publishes and reloads") {
+    install_stub_deps();
+    EnvCapRestore env;
+    InstalledCapRestore cap;
+    g_settings = store::Settings{};
+    Model m = app::update(Model{}, Msg{OpenSkillsSettings{}}).first;
+    m.published_max_skills = m.d.persisted.max_skills;   // as if published at startup
+    REQUIRE(cap_number(m) != nullptr);
+
+    Cmd cmd;
+    REQUIRE_MESSAGE(type_cap(m, cmd, "500"), "Enter did not reach the Skills pane");
+    REQUIRE(m.d.persisted.max_skills.has_value());
+    CHECK(*m.d.persisted.max_skills == 500u);
+    CHECK(agtest::fx::count<SaveSettings>(cmd) == 1);
+    const auto* pub = agtest::fx::find<PublishSkillsCap>(cmd);
+    REQUIRE(pub != nullptr);
+    REQUIRE(pub->max_skills.has_value());
+    CHECK(*pub->max_skills == 500u);
+    // The library is re-read so the viewer shows the new cap's catalog.
+    CHECK(has_task(cmd));
+
+    // The help must name the value the pane JUST wrote, on the very rebuild
+    // the commit arm performed — before any effect runs. The cap slot is still
+    // on the old value here (the host installs it when it performs the
+    // PublishSkillsCap above), so a help derived from the slot alone would
+    // still read "64 · default".
+    const auto* o = m.ui.panel.get<pn::SkillsSettings>();
+    REQUIRE(o != nullptr);
+    const auto* row = o->form.find("max_skills");
+    REQUIRE(row != nullptr);
+    CHECK(row->help.find("500") != std::string::npos);
+    CHECK(row->help.find("settings") != std::string::npos);
+    CHECK(row->help.find("64") == std::string::npos);
+}
+
+TEST_CASE("settings: a cap of 0 is UNLIMITED, not 'never set'") {
+    // 0 engaged is the whole point of the feature: mapping it to nullopt
+    // would silently flip the user back to the default 64.
+    install_stub_deps();
+    EnvCapRestore env;
+    InstalledCapRestore cap;
+    g_settings = store::Settings{};
+    Model m = app::update(Model{}, Msg{OpenSkillsSettings{}}).first;
+    m.published_max_skills = m.d.persisted.max_skills;
+    REQUIRE(cap_number(m) != nullptr);
+
+    Cmd cmd;
+    REQUIRE_MESSAGE(type_cap(m, cmd, "0"), "Enter did not reach the Skills pane");
+    REQUIRE(m.d.persisted.max_skills.has_value());
+    CHECK(*m.d.persisted.max_skills == 0u);
+    const auto* pub = agtest::fx::find<PublishSkillsCap>(cmd);
+    REQUIRE(pub != nullptr);
+    REQUIRE(pub->max_skills.has_value());
+    CHECK(*pub->max_skills == 0u);
+}
+
+TEST_CASE("settings: an installed cap above the ceiling clamps in the row") {
+    install_stub_deps();
+    Model m;
+    m.d.persisted.max_skills = std::size_t{999999};
+    m = app::update(std::move(m), Msg{OpenSkillsSettings{}}).first;
+    const auto* n = cap_number(m);
+    REQUIRE(n != nullptr);
+    CHECK(n->value == 4096);
+}
+
+TEST_CASE("settings: the cap row's help names the value in force and its source") {
+    install_stub_deps();
+    EnvCapRestore env;
+    InstalledCapRestore cap;
+
+    const auto help_with = [](std::optional<std::size_t> installed) {
+        tools::skills::install_cap(installed);
+        Model m = app::update(Model{}, Msg{OpenSkillsSettings{}}).first;
+        const auto* o = m.ui.panel.get<pn::SkillsSettings>();
+        if (!o) return std::string{"<no pane>"};
+        const auto* f = o->form.find("max_skills");
+        if (!f) return std::string{"<no row>"};
+        return f->help;
+    };
+
+    // Nothing installed, nothing in the env: the default, said plainly.
+    const auto plain = help_with(std::nullopt);
+    CHECK(plain.find("64") != std::string::npos);
+    CHECK(plain.find("default") != std::string::npos);
+
+    // The setting in force.
+    const auto set = help_with(std::size_t{128});
+    CHECK(set.find("128") != std::string::npos);
+    CHECK(set.find("settings") != std::string::npos);
+
+    // 0 installed = unlimited. The cap the SLOT resolves to is 4096, so the
+    // help must read the installed value to say this — current_cap() alone
+    // would print "4096 · from settings".
+    const auto unlimited = help_with(std::size_t{0});
+    CHECK(unlimited.find("0") != std::string::npos);
+    CHECK(unlimited.find("unlimited") != std::string::npos);
+    CHECK(unlimited.find("4096") == std::string::npos);
+    CHECK(unlimited.find("settings") != std::string::npos);
+
+    // The env var WINS over the setting, and the code short-circuits before it
+    // ever looks at the installed value — so this arm needs the env actually
+    // set, which is the one thing EnvCapRestore takes away. With it set, a
+    // pending setting must not be mentioned at all: naming "settings" here
+    // would send the reader to a knob that cannot move the number.
+    set_cap_env("500");
+    const auto from_env = help_with(std::size_t{128});
+    CHECK(from_env.find("AGENTTY_MAX_SKILLS") != std::string::npos);
+    CHECK(from_env.find("500") != std::string::npos);
+    CHECK(from_env.find("settings") == std::string::npos);
+    CHECK(from_env.find("128") == std::string::npos);
+}
+
+TEST_CASE("settings: the General list has a Skills door that names the gap") {
+    // The sibling of the Paste / Prefill / Web Search door tests. The cap text
+    // is the whole point of this row, so it is asserted in the two states that
+    // a "count the catalog" bug hides in: a library TRUNCATED by the cap, and
+    // an installed 0 that means unlimited.
+    install_stub_deps();
+    EnvCapRestore env;
+    InstalledCapRestore cap;
+
+    // items_for returns a vector BY VALUE, so the row has to be copied out of
+    // it — a pointer into the temporary dangles the moment the call returns.
+    const auto door_row = [](const Model& m) -> std::optional<se::Item> {
+        for (auto& i : se::items_for(m, se::Category::General))
+            if (i.action == se::Action::OpenSkillsSettings) return i;
+        return std::nullopt;
+    };
+
+    // (a) 200 on disk, cap 64. `library.skills` holds the 64 the cap let in, so
+    // a row built from that vector would read "64 skills · cap 64 · default" —
+    // indistinguishable from a library of exactly 64. The count must be the
+    // INSTALLED one, and the gap is what makes the cap visible.
+    {
+        Model m;
+        m.ui.library.skills_catalog.cataloged  = 64;
+        m.ui.library.skills_catalog.installed  = 200;
+        m.ui.library.skills_catalog.cap        = 64;
+        m.ui.library.skills_catalog.cap_source = tools::skills::CapSource::Default;
+        const auto d = door_row(m);
+        REQUIRE(d.has_value());
+        CHECK(d->primary == "Skills");
+        CHECK(d->hint == "Enter: configure");
+        CHECK(se::opens_pane(d->action));
+        CHECK(d->secondary.starts_with("200 skills"));
+        CHECK(d->secondary.find("cap 64") != std::string::npos);
+        CHECK(d->secondary.find("default") != std::string::npos);
+    }
+
+    // (b) An installed 0 = unlimited. It resolves to kMaxSkillCount, so the row
+    // must say "unlimited" rather than print 4096 as if the user had set it.
+    {
+        tools::skills::install_cap(std::size_t{0});
+        Model m;
+        m.ui.library.skills_catalog.cataloged  = 3;
+        m.ui.library.skills_catalog.installed  = 3;
+        m.ui.library.skills_catalog.cap        = tools::skills::kMaxSkillCount;
+        m.ui.library.skills_catalog.cap_source = tools::skills::CapSource::Settings;
+        const auto d = door_row(m);
+        REQUIRE(d.has_value());
+        CHECK(d->secondary.starts_with("3 skills"));
+        CHECK(d->secondary.find("unlimited") != std::string::npos);
+        CHECK(d->secondary.find("settings") != std::string::npos);
+        CHECK(d->secondary.find("4096") == std::string::npos);
+        // …and the count above is a TOTAL here: the walk reached the end of
+        // the library, so the row must not cry truncation.
+        CHECK(d->secondary.find("truncated") == std::string::npos);
+    }
+
+    // (b2) The shape the door used to get wrong: a 5000-skill library at the
+    // walk's own ceiling. `installed` is cataloged + over_cap, so at cap ==
+    // kMaxSkillCount nothing is over_cap and the count is a FLOOR — the row
+    // used to read "4096 skills · cap 4096 · default" while the pane it opens
+    // reported the walk truncated. The marker comes from the same predicate
+    // the pane's incomplete() uses (CatalogStats::walk_truncated), not a
+    // hand-rolled `uncounted > 0` here.
+    {
+        tools::skills::install_cap(std::size_t{0});
+        Model m;
+        m.ui.library.skills_catalog.cataloged  = tools::skills::kMaxSkillCount;
+        m.ui.library.skills_catalog.installed  = tools::skills::kMaxSkillCount;
+        m.ui.library.skills_catalog.cap        = tools::skills::kMaxSkillCount;
+        m.ui.library.skills_catalog.cap_source = tools::skills::CapSource::Settings;
+        m.ui.library.skills_catalog.uncounted  = 1;
+        const auto d = door_row(m);
+        REQUIRE(d.has_value());
+        CHECK(d->secondary.starts_with("4096 skills"));
+        CHECK(d->secondary.find("unlimited") != std::string::npos);
+        CHECK(d->secondary.find("truncated") != std::string::npos);
+        // The two states are independent, and the row says so: nothing was over
+        // the cap, so the cap is not the reason and the row must not imply it.
+        CHECK(m.ui.library.skills_catalog.skipped() == 0);
+        CHECK(!m.ui.library.skills_catalog.capped());
+    }
+
+    // (c) A Model with no library loaded yet: zeroed stats must not read as
+    // "0 skills · cap 0". The slot is put back to nothing first — block (b)
+    // left it on 0, which would answer "unlimited" for a different reason and
+    // hide whether the cap fallback works at all.
+    {
+        tools::skills::install_cap(std::nullopt);
+        Model m;
+        const auto d = door_row(m);
+        REQUIRE(d.has_value());
+        CHECK(d->secondary.find("cap 0") == std::string::npos);
+        CHECK(d->secondary.find("cap 64") != std::string::npos);
+        CHECK(d->secondary.find("default") != std::string::npos);
     }
 }
 

@@ -52,6 +52,7 @@ std::optional<maya::Element> pick_panel(const Model& m) {
         case OK::Rag:    return rag_panel(m);
         case OK::Stats:          return stats_panel(m);
         case OK::Skills:         return skills_panel(m);
+        case OK::SkillsSettings: return skills_settings_panel(m);
         case OK::SettingsList:   return settings_list_panel(m);
         case OK::Fork:           return fork_panel(m);
         case OK::Models:    return models_panel(m);

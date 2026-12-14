@@ -513,6 +513,7 @@ TEST_CASE("settings safety: the writer's keys are all on the known-key list") {
     s.effort = "high";
     s.provider_models["x"] = "y";
     s.favorite_models.push_back(agentty::ModelId{"m"});
+    s.max_skills = 500;
     CHECK(persistence::debug_unknown_written_settings_keys(s).empty());
 }
 
@@ -601,4 +602,30 @@ TEST_CASE("settings load: a broken prefill block falls back to the default") {
     CHECK(!c.tools.enabled("edit"));
     CHECK(c.tools.enabled("read"));
     CHECK(!c.mcp);
+}
+
+TEST_CASE("settings round-trip: the skill catalog cap survives a reload") {
+    TmpHome home{"skills-cap"};
+    agentty::store::Settings unset;
+    CHECK(save_and_reload(unset).max_skills == std::nullopt);
+
+    agentty::store::Settings unlimited;
+    unlimited.max_skills = 0;                      // 0 = unlimited, not "unset"
+    CHECK(save_and_reload(unlimited).max_skills == 0);
+
+    agentty::store::Settings capped;
+    capped.max_skills = 500;
+    CHECK(save_and_reload(capped).max_skills == 500);
+}
+
+TEST_CASE("settings: a malformed max_skills is ignored, not read as zero") {
+    TmpHome home{"skills-cap-bad"};
+    const auto io = ::agentty::IoAccess::grant();
+    for (const char* body : {R"({"max_skills":"500"})",
+                             R"({"max_skills":-1})",
+                             R"({"max_skills":1.5})",
+                             R"({"max_skills":1e9})"}) {
+        { std::ofstream f(home.dir / "settings.json"); f << body; }
+        CHECK(persistence::load_settings(io).max_skills == std::nullopt);
+    }
 }

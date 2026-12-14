@@ -986,6 +986,11 @@ struct Model {
     // Same, for MCP tool loading (PublishToolLoading, #98).
     std::optional<std::string> published_tool_loading;
     std::optional<std::string> published_tool_profile;
+    // The skill catalog cap as LAST PUBLISHED (PublishSkillsCap, Settings →
+    // Skills). Starts as nullopt, which is also "never set", so an unset
+    // setting publishes nothing on the first fold — there is no earlier value
+    // to correct, and seed_cap already put the same one in the slot.
+    std::optional<std::size_t> published_max_skills;
     // Same, for the question tool's switch (PublishQuestions).
     std::optional<bool> published_questions;
     // The (provider, model) the local-prefill notice was last checked for, so

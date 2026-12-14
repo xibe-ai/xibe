@@ -94,6 +94,7 @@ AGENTTY_MSG_GROUP(DiffReviewMsg)
 AGENTTY_MSG_GROUP(SmartModeMsg)
 AGENTTY_MSG_GROUP(WebSearchMsg)
 AGENTTY_MSG_GROUP(PasteSettingsMsg)
+AGENTTY_MSG_GROUP(SkillsSettingsMsg)
 AGENTTY_MSG_GROUP(PrefillMsg)
 AGENTTY_MSG_GROUP(PluginEditMsg)
 AGENTTY_MSG_GROUP(AppearanceMsg)
@@ -148,6 +149,7 @@ using Cmd = maya::Cmd<Msg,
     publish_web_search_policy,
     publish_paste_config,
     publish_tool_loading,
+    publish_skills_cap,
     publish_questions,
     // ── agentty's own: credentials ───────────────────────────────
     install_auth,

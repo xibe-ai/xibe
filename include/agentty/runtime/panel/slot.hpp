@@ -291,6 +291,17 @@ struct Fork            : agentty::fork_panel::Open, WithFrom {};
 struct DiffReview      : pick::OpenAtCell, WithFrom {};
 struct Stats           : agentty::stats_panel::Open, WithFrom {};
 struct Skills          : agentty::skills_panel::Open, WithFrom {};
+// Settings → Skills: the catalog cap. NOT the read-only viewer above — that
+// one owns `Skills`/`Kind::Skills`/`OpenSkills`, so this pane is `SkillsSettings`
+// everywhere. A pure form pane over the one knob, like PasteSettings.
+struct SkillsSettings : WithFrom {
+    agentty::form::Form form;
+    mutable maya::ScrollState scroll = [] {
+        maya::ScrollState s;
+        s.auto_dispatch = false;   // the form layer owns movement
+        return s;
+    }();
+};
 
 using Variant = std::variant<
     None,
@@ -298,7 +309,7 @@ using Variant = std::variant<
     Palette, Mention, Symbol,
     CodeBlocks, CodeBlockResult, ToolOutput, Checkpoints,
     Rag, SettingsList, PluginEdit, Appearance, Sandbox, SandboxList, Fork,
-    DiffReview, Stats, Skills>;
+    DiffReview, Stats, Skills, SkillsSettings>;
 
 // The one indirection that lets the type refer to itself: a stashed parent
 // is a whole slot value, from included.
@@ -540,6 +551,7 @@ enum class Kind {
     Todo,
     Stats,
     Skills,
+    SkillsSettings,
 };
 
 // Slot alternative → Kind. An exhaustive visitor: adding an alternative
@@ -571,6 +583,7 @@ enum class Kind {
         Kind operator()(const DiffReview&)      const { return Kind::DiffReview; }
         Kind operator()(const Stats&)           const { return Kind::Stats; }
         Kind operator()(const Skills&)          const { return Kind::Skills; }
+        Kind operator()(const SkillsSettings&)  const { return Kind::SkillsSettings; }
     };
     return std::visit(V{}, s.raw());
 }

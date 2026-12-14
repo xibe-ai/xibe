@@ -26,6 +26,7 @@
 // really "read state the Model already holds" now read `m.d.persisted`, and
 // the two genuine reads that remain are documented where they are.
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -136,6 +137,11 @@ using publish_paste_config =
 struct PublishToolLoading { std::string mode; std::string profile; };
 using publish_tool_loading =
     maya::pure_fx<PublishToolLoading, "publish_tool_loading">;
+
+/// Install the skill catalog cap the discovery pass reads (Settings → Skills).
+/// Same rule: only the dispatch seam returns it.
+struct PublishSkillsCap { std::optional<std::size_t> max_skills; };
+using publish_skills_cap = maya::pure_fx<PublishSkillsCap, "publish_skills_cap">;
 
 /// Install the question tool's switch (Settings → "Ask clarifying
 /// questions"). The TUI is the only place a user can answer, so this is the

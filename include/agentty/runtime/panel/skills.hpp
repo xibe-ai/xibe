@@ -109,11 +109,20 @@ struct Open {
     tools::skills::CatalogStats catalog;
 
     [[nodiscard]] bool capped() const noexcept {
-        return catalog.skipped() > 0;
+        return catalog.capped();
     }
-    // Anything on disk the list is not showing, for any reason.
+    // Anything on disk the list is not showing, for any reason. `uncounted`
+    // counts here even though no cap caused it: the walk stopped before the
+    // end of the library, so the rows are a truncation — the one case where
+    // skipped() is zero (cap == kMaxSkillCount) and the panel would
+    // otherwise claim a complete catalog.
+    //
+    // Each half delegates to CatalogStats so there is ONE definition of "this
+    // catalog is short": the Settings door reads the same predicates, and a
+    // door that disagreed with the pane it opens is exactly the bug this
+    // feature exists to prevent.
     [[nodiscard]] bool incomplete() const noexcept {
-        return capped() || catalog.not_loadable() > 0;
+        return capped() || catalog.walk_truncated() || catalog.not_loadable() > 0;
     }
 
     [[nodiscard]] bool empty() const noexcept { return rows.empty(); }

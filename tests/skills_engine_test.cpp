@@ -529,6 +529,16 @@ TEST_CASE("skills catalog cap: AGENTTY_MAX_SKILLS override") {
         }
     } _restore{had_old, old_val};
 
+    // The cap slot is process-global too, and the resolution-order sub-cases
+    // below install values into it. Restore whatever was there on exit, so a
+    // failing CHECK between the first install and the trailing clear cannot
+    // leak 40 / 4096 into every later all() in this binary.
+    const auto old_cap = skills::installed_cap();
+    struct RestoreCap {
+        std::optional<std::size_t> val;
+        ~RestoreCap() { skills::install_cap(val); }
+    } _restore_cap{old_cap};
+
     auto set_env = [](const char* v) {
 #if MAYA_OS_WINDOWS
         _putenv_s("AGENTTY_MAX_SKILLS", v);   // empty value removes (CRT)
@@ -637,6 +647,81 @@ TEST_CASE("skills catalog cap: AGENTTY_MAX_SKILLS override") {
             << " times; it must resolve exactly once (a malformed value "
             "logs an ERROR-level breadcrumb per resolution, into the "
             "crash flight recorder)");
+    }
+
+    // ── Resolution order: env ▷ installed setting ▷ default ─────────
+    // The setting is the installed slot (Task 2). These sub-cases leave the
+    // slot EMPTY on exit so they cannot leak into the other all() cases in
+    // this file — the slot is process-global.
+
+    // Env still wins over the setting.
+    set_env("8");
+    skills::install_cap(std::size_t{40});
+    CHECK(skills::all(::agentty::IoAccess::grant()).size() == 8);
+
+    // A malformed env falls through to the SETTING, not to the default (Review Focus 2).
+    set_env("not-a-number");
+    CHECK(skills::all(::agentty::IoAccess::grant()).size() == 40);
+
+    // 0 = unlimited: all 80, and the resolved cap is kMaxSkillCount.
+    unset_env();
+    skills::install_cap(std::size_t{0});
+    CHECK(skills::all(::agentty::IoAccess::grant()).size() == kSkills);
+    CHECK(skills::current_cap().cap == skills::kMaxSkillCount);
+
+    // A setting above the ceiling clamps to it (Review Focus 5).
+    skills::install_cap(std::size_t{999999});
+    CHECK(skills::current_cap().cap == skills::kMaxSkillCount);
+
+    // Nothing installed and nothing in the env: the default.
+    skills::install_cap(std::nullopt);
+    CHECK(skills::all(::agentty::IoAccess::grant()).size() == skills::kMaxSkills);
+    CHECK(skills::current_cap().source == skills::CapSource::Default);
+
+    // The THIRD branch of the fix line — Default — is the one no other
+    // assertion reaches: it only fires with no env var AND nothing installed,
+    // which is exactly here. It must name the setting (the knob to turn) and
+    // not the env var (which is not set), and the default it quotes must come
+    // from kMaxSkills rather than a literal that can drift away from it.
+    {
+        const auto st = skills::catalog_stats(::agentty::IoAccess::grant());
+        CHECK(st.cap_source == skills::CapSource::Default);
+        const auto probs = skills::catalog_problems(st);
+        REQUIRE(!probs.empty());
+        CHECK(probs[0].fix.find("Settings") != std::string::npos);
+        CHECK(probs[0].fix.find("AGENTTY_MAX_SKILLS") == std::string::npos);
+        CHECK(probs[0].fix.find("default " + std::to_string(skills::kMaxSkills))
+              != std::string::npos);
+    }
+
+    // ── The reported SOURCE survives the cache ─────────────────────────
+    // Two knobs can resolve to the SAME number (env 40 with the setting also
+    // 40; env unset after an env run), so a signature keyed on the cap alone
+    // is a cache hit — and a hit returns the cached Discovery verbatim,
+    // including its cap_source. The panel would then name the env var to a
+    // user whose cap comes from Settings → Skills. The signature carries the
+    // source for exactly this; here the cap never moves, only the knob.
+    set_env("40");
+    skills::install_cap(std::size_t{40});
+    {
+        const auto st = skills::catalog_stats(::agentty::IoAccess::grant());
+        CHECK(st.cap == 40);
+        CHECK(st.cap_source == skills::CapSource::Env);
+        const auto probs = skills::catalog_problems(st);
+        REQUIRE(!probs.empty());
+        CHECK(probs[0].fix.find("AGENTTY_MAX_SKILLS") != std::string::npos);
+    }
+
+    // Same number, one knob down: the setting is now what is in force.
+    unset_env();
+    {
+        const auto st = skills::catalog_stats(::agentty::IoAccess::grant());
+        CHECK(st.cap == 40);              // identical cap, so the sig's cap
+        CHECK(st.cap_source == skills::CapSource::Settings);   // half hits
+        const auto probs = skills::catalog_problems(st);
+        REQUIRE(!probs.empty());
+        CHECK(probs[0].fix.find("Settings") != std::string::npos);
+        CHECK(probs[0].fix.find("AGENTTY_MAX_SKILLS") == std::string::npos);
     }
 
     fs::current_path(base, ec);
@@ -779,4 +864,240 @@ TEST_CASE("skills: unloadable files never take a real skill's cap slot") {
 #endif
     fs::current_path(base, ec);
     fs::remove_all(base, ec);
+}
+
+// A library bigger than the walk bound must not report a COMPLETE catalog.
+//
+// This is the failure the whole feature exists to prevent, at the one point it
+// was still reachable. The walk stops at kMaxSkillCount, so a single root with
+// more than that many skills truncates the candidate list. The trap was
+// reachable exactly when the cap is at or above the bound (a setting of 0,
+// "unlimited", resolves to exactly it): then every CAP number adds up —
+// installed == cataloged, skipped() == 0 — while 900 skills sit on disk unseen,
+// and the panel claimed a complete catalog for a 5000-skill library.
+//
+// This fixture now runs at cap 8, not cap 0, so that `skipped() == 0` half of
+// the trap is NOT produced here (it would need 4096 allowlist appends; see
+// below). It is covered by the synthetic CatalogStats check further down, which
+// costs nothing. What THIS case proves is the half only a real walk can: the
+// bound is hit, the count is a floor, and the line says so.
+//
+// The fixture is the real thing — kMaxSkillCount + 1 SKILL.md files on disk —
+// because the only honest proof of a walk bound is a walk that hits it.
+TEST_CASE("skills: a library larger than the walk bound is not a complete catalog") {
+    agtest::ScopedEnvSandbox _env_guard;
+    std::error_code ec;
+    agtest::TempDir base{"skills_walk_bound"};
+    const fs::path home = base.path() / "home";
+    const fs::path work = base.path() / "work";
+    fs::create_directories(home, ec);
+    fs::create_directories(work, ec);
+#if MAYA_OS_WINDOWS
+    _putenv_s("HOME", home.string().c_str());
+    _putenv_s("AGENTTY_HOME", "");
+#else
+    setenv("HOME", home.string().c_str(), 1);
+    unsetenv("AGENTTY_HOME");
+#endif
+    fs::current_path(work, ec);
+    util::set_workspace_root(::agentty::IoAccess::grant(), work);
+
+    // The env var WINS over the installed setting, so it has to be gone for
+    // the cap installed below to be the one in force.
+    const char* old_raw = std::getenv("AGENTTY_MAX_SKILLS");
+    const bool  had_old = old_raw != nullptr;
+    const std::string old_val = had_old ? old_raw : "";
+    struct Restore {
+        const bool had; const std::string val;
+        ~Restore() {
+#if MAYA_OS_WINDOWS
+            if (had) _putenv_s("AGENTTY_MAX_SKILLS", val.c_str());
+            else     _putenv_s("AGENTTY_MAX_SKILLS", "");
+#else
+            if (had) setenv("AGENTTY_MAX_SKILLS", val.c_str(), 1);
+            else     unsetenv("AGENTTY_MAX_SKILLS");
+#endif
+        }
+    } _restore{had_old, old_val};
+#if MAYA_OS_WINDOWS
+    _putenv_s("AGENTTY_MAX_SKILLS", "");
+#else
+    unsetenv("AGENTTY_MAX_SKILLS");
+#endif
+    // The cap slot is process-global; leave it as we found it.
+    const auto old_cap = skills::installed_cap();
+    struct RestoreCap {
+        std::optional<std::size_t> val;
+        ~RestoreCap() { skills::install_cap(val); }
+    } _restore_cap{old_cap};
+
+    // One more than the bound, so the walk has an entry left to refuse.
+    const std::size_t kSkills = skills::kMaxSkillCount + 1;
+    for (std::size_t i = 0; i < kSkills; ++i) {
+        const std::string slug = "bound-skill-" + std::to_string(i);
+        write_file_at(home / ".agentty/skills" / slug / "SKILL.md",
+            "---\nname: " + slug + "\ndescription: walk bound test\n---\nB\n");
+    }
+
+    // A SMALL cap instead of 0 ("unlimited"). This case is a claim about the
+    // WALK, and every loaded skill appends a canonical path to the
+    // process-global read allowlist, which has no reset API — 4096 appends is
+    // O(n^2) inside the fixture (~8.4M compares and vector copies, most of the
+    // 7.6 s this case used to cost) and a 4096-entry tax on every later case in
+    // this shared binary. With cap 8 the walk still collects 4097 candidates and
+    // still truncates, and the assertions below stay sharp: the CAP accounts for
+    // every skill it turned away (self-consistent, i.e. "complete" by those
+    // numbers) while the walk still had to be reported.
+    //
+    // skipped() is 4088 here, NOT 0. The cap-0 shape of the trap — nothing over
+    // the cap while the catalog is truncated — is pinned synthetically below.
+    skills::install_cap(std::size_t{8});
+    const auto st = skills::catalog_stats(::agentty::IoAccess::grant());
+    CHECK(st.cap == 8);
+    CHECK(st.cataloged == 8);
+    CHECK(st.skipped() == skills::kMaxSkillCount - 8);
+    // …and the number that says otherwise: the walk dropped an entry the cap
+    // never saw, so `installed` is a floor whatever it adds up to.
+    CHECK(st.uncounted == 1);
+
+    const auto probs = skills::catalog_problems(st);
+    // Find the WALK line by content, not by index: with cap 8 the cap line comes
+    // first, and an index would silently assert against the wrong problem.
+    const skills::CatalogProblem* walk = nullptr;
+    for (const auto& p : probs)
+        if (p.what.find("more skills than the walk counted") != std::string::npos)
+            walk = &p;
+    REQUIRE(walk != nullptr);
+    CHECK(walk->warn);
+    CHECK(walk->fix.find("at least 1 per truncated root") != std::string::npos);
+    CHECK(walk->fix.find("the walk stops at "
+                         + std::to_string(skills::kMaxSkillCount))
+          != std::string::npos);
+    // No knob raises this bound, so the line must not send anyone to one.
+    CHECK(walk->fix.find("AGENTTY_MAX_SKILLS") == std::string::npos);
+    CHECK(walk->fix.find("Settings") == std::string::npos);
+
+    fs::current_path(base.path(), ec);
+}
+
+// The cap-0 shape of the trap, synthetically: nothing over the cap while the
+// catalog is truncated. The real-walk fixture above cannot afford this shape
+// (cap 0 == kMaxSkillCount means 4096 loaded skills and 4096 allowlist appends),
+// but the claim is about catalog_problems alone, so the stats can be injected.
+// Without this, the ONLY coverage of "capped() is false but the catalog is
+// truncated" is the panel test's injected stats.
+TEST_CASE("skills: nothing over the cap while the walk truncated is still reported") {
+    const auto probs = skills::catalog_problems(skills::CatalogStats{
+        .cataloged  = skills::kMaxSkillCount,
+        .installed  = skills::kMaxSkillCount,   // == cataloged: skipped() == 0
+        .cap        = skills::kMaxSkillCount,   // "unlimited"
+        .uncounted  = 1,
+    });
+    REQUIRE(probs.size() == 1);   // the walk line, and NO cap line
+    CHECK(probs[0].warn);
+    CHECK(probs[0].what == "1 root holds more skills than the walk counted");
+    CHECK(probs[0].fix.find("at least 1 per truncated root") != std::string::npos);
+    CHECK(probs[0].fix.find("the walk stops at "
+                            + std::to_string(skills::kMaxSkillCount))
+          != std::string::npos);
+    // No knob raises this bound.
+    CHECK(probs[0].fix.find("AGENTTY_MAX_SKILLS") == std::string::npos);
+    CHECK(probs[0].fix.find("Settings") == std::string::npos);
+}
+
+// The OTHER edge of the same bound: EXACTLY kMaxSkillCount candidates plus a
+// trailing non-skill entry is a COMPLETE catalog and must report nothing.
+//
+// Breaking at the bound is only honest when the entry that caused the break
+// could have been a candidate. A top-level README.md — or a stray file, or an
+// unsorted `.git` — visited after the last skill was NOT dropped by the walk,
+// and reporting it as dropped raises a false alarm on a complete library: the
+// inverse of the failure the case above pins.
+//
+// `cap` is 8 here on purpose. This case is a claim about the WALK, and every
+// loaded skill appends a canonical path to the process-global read allowlist,
+// which has no reset API: loading 4096 of them is O(n^2) inside the fixture and
+// a 4096-entry tax on every later case in this shared binary.
+TEST_CASE("skills: exactly the walk bound plus a trailing entry is a complete catalog") {
+    agtest::ScopedEnvSandbox _env_guard;
+    std::error_code ec;
+    agtest::TempDir base{"skills_walk_exact"};
+    const fs::path home = base.path() / "home";
+    const fs::path work = base.path() / "work";
+    fs::create_directories(home, ec);
+    fs::create_directories(work, ec);
+#if MAYA_OS_WINDOWS
+    _putenv_s("HOME", home.string().c_str());
+    _putenv_s("AGENTTY_HOME", "");
+#else
+    setenv("HOME", home.string().c_str(), 1);
+    unsetenv("AGENTTY_HOME");
+#endif
+    fs::current_path(work, ec);
+    util::set_workspace_root(::agentty::IoAccess::grant(), work);
+
+    // The env var WINS over the installed setting, so it has to be gone for
+    // the cap below to be the one in force.
+    const char* old_raw = std::getenv("AGENTTY_MAX_SKILLS");
+    const bool  had_old = old_raw != nullptr;
+    const std::string old_val = had_old ? old_raw : "";
+    struct Restore {
+        const bool had; const std::string val;
+        ~Restore() {
+#if MAYA_OS_WINDOWS
+            if (had) _putenv_s("AGENTTY_MAX_SKILLS", val.c_str());
+            else     _putenv_s("AGENTTY_MAX_SKILLS", "");
+#else
+            if (had) setenv("AGENTTY_MAX_SKILLS", val.c_str(), 1);
+            else     unsetenv("AGENTTY_MAX_SKILLS");
+#endif
+        }
+    } _restore{had_old, old_val};
+#if MAYA_OS_WINDOWS
+    _putenv_s("AGENTTY_MAX_SKILLS", "");
+#else
+    unsetenv("AGENTTY_MAX_SKILLS");
+#endif
+    // The cap slot is process-global; leave it as we found it.
+    const auto old_cap = skills::installed_cap();
+    struct RestoreCap {
+        std::optional<std::size_t> val;
+        ~RestoreCap() { skills::install_cap(val); }
+    } _restore_cap{old_cap};
+
+    // Non-skill entries on BOTH sides of the 4096-dir loop, because the
+    // iterator yields a directory's SKILL.md immediately after its entry: the
+    // position of a non-candidate in the root listing decides how many
+    // candidates preceded it, and the OLD top-of-loop gate only breaks once the
+    // count is full. One README.md at position 1 would let that gate see
+    // mds.size() == 0 and never break, so the test would pass under the very
+    // gate it rejects. Writing one before AND several after covers
+    // creation-order filesystems in both directions; several names cover hash
+    // order (ext4 htree) too.
+    write_file_at(home / ".agentty/skills/README.md", "# not a skill\n");
+    for (std::size_t i = 0; i < skills::kMaxSkillCount; ++i) {
+        const std::string slug = "exact-skill-" + std::to_string(i);
+        write_file_at(home / ".agentty/skills" / slug / "SKILL.md",
+            "---\nname: " + slug + "\ndescription: walk exact test\n---\nB\n");
+    }
+    for (const char* name : {"zzz-trailing.md", "zzz-trailing-2.txt", "zzz-trailing-3"})
+        write_file_at(home / ".agentty/skills" / name, "# not a skill either\n");
+    // A non-skill DIRECTORY is the other shape a trailing entry can take: the
+    // walk visits it, sees it is not a symlinked skill dir, and moves on.
+    write_file_at(home / ".agentty/skills/zzz-plain-dir/notes.txt", "not a skill\n");
+
+    skills::install_cap(std::size_t{8});
+    const auto st = skills::catalog_stats(::agentty::IoAccess::grant());
+    CHECK(st.cap == 8);
+    CHECK(st.cataloged == 8);
+    // The walk collected all 4096 candidates and then stopped, so the gap is
+    // the cap's doing and nothing else.
+    CHECK(st.skipped() == skills::kMaxSkillCount - 8);
+    // …and nothing was left unvisited: no false alarm on a complete catalog.
+    CHECK(st.uncounted == 0);
+    const auto probs = skills::catalog_problems(st);
+    REQUIRE(probs.size() == 1);   // the cap line only — nothing about the walk
+    CHECK(probs[0].what.find("over the cap") != std::string::npos);
+
+    fs::current_path(base.path(), ec);
 }

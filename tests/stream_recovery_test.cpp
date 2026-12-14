@@ -37,7 +37,9 @@ Model fail_with(Model m, std::string message, int status) {
     StreamError e{std::move(message), std::nullopt};
     e.http_status = status;
     auto [out, _] = app::update(std::move(m), Msg{msg::StreamMsg{std::move(e)}});
-    return out;
+    // Model is move-only (UI holds a maya::ScrollbackLedger), and a structured
+    // binding is an lvalue, so the implicit move on return does not apply.
+    return std::move(out);
 }
 
 bool retrying(const Model& m) {

@@ -648,6 +648,7 @@ Cmd  diff_review_update   (Model& m, msg::DiffReviewMsg     dm);
 Cmd  smart_mode_update    (Model& m, msg::SmartModeMsg      sm);
 Cmd  web_search_update    (Model& m, msg::WebSearchMsg      wm);
 Cmd  paste_settings_update(Model& m, msg::PasteSettingsMsg  pm);
+Cmd  skills_settings_update(Model& m, msg::SkillsSettingsMsg pm);
 Cmd  prefill_update       (Model& m, msg::PrefillMsg         pm);
 Cmd  plugin_edit_update   (Model& m, msg::PluginEditMsg     pm);
 // The edit pane's half of a PluginEdited reply (its writes are cmd::
@@ -685,6 +686,7 @@ void ascend(Model& m);
 [[nodiscard]] form::Form paste_form_for_search(const Model& m);
 [[nodiscard]] form::Form prefill_form_for_search(const Model& m);
 [[nodiscard]] form::Form appearance_form_for_search(const Model& m);
+[[nodiscard]] form::Form skills_form_for_search(const Model& m);
 // All of the above, as the Settings hub's search index.
 [[nodiscard]] std::vector<settings::ListOpen::Hit> settings_search_index(const Model& m);
 

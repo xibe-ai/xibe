@@ -45,7 +45,7 @@ agentty looks for `<name>/SKILL.md` in these folders. If two skills have the sam
 | `~/.agents/skills/` | Every project (shared agents format) |
 | `~/.claude/skills/` | Every project (Claude Code compat) |
 
-The catalog lists up to **64** skills. Set `AGENTTY_MAX_SKILLS` to change that (allowed range 8 to 4096). Lower it for small-context models, raise it for a big library.
+The catalog lists up to **64** skills. Change that in `Settings → Skills` (allowed range 8 to 4096, `0` = unlimited). Lower it for small-context models, raise it for a big library. `AGENTTY_MAX_SKILLS` overrides the setting. Unlimited is not unbounded: the library walk stops at 4096 skills, and a bigger library is reported as truncated rather than as complete.
 
 :::note
 Skills use the same format as Claude Code's `.claude/skills/`, so an existing skill library works in agentty unchanged.

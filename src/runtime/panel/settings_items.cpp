@@ -14,6 +14,7 @@
 #include "agentty/tool/registry.hpp"
 #include "agentty/tool/commands.hpp"
 #include "agentty/tool/hooks.hpp"
+#include "agentty/tool/skills.hpp"   // current_cap/installed_cap for the Skills row
 #include "agentty/tool/util/sandbox.hpp"   // is_active/describe_state/config_enforceable
 #include "agentty/prefill/policy.hpp"   // prefill_pin, effective_prefill
 
@@ -297,6 +298,73 @@ std::vector<Item> general(const Model& m) {
         i.secondary += " \xc2\xb7 what each turn sends before your prompt";
         i.hint   = "Enter: configure";
         i.action = Action::OpenPrefill;
+        out.push_back(std::move(i));
+    }
+
+    // Skills. The catalog cap: how many of the library the model is shown. The
+    // secondary line names the cap IN FORCE and the knob it came from, so
+    // "why can't it see my skill?" is answered without opening the pane.
+    //
+    // Both numbers come from `library.skills_catalog`, NOT from
+    // `library.skills`: that vector is skills::all(), i.e. already truncated at
+    // the cap (and carrying the oversized reporting stubs), so a row built from
+    // it reads "64 skills · cap 64" for a 200-skill library — a capped catalog
+    // looking exactly like a small one, which is the one failure this feature
+    // exists to prevent. `installed` is what is ON DISK (cataloged + what the
+    // cap turned away), and `cap`/`cap_source` are the resolution the discovery
+    // actually applied.
+    //
+    // The door and the pane agree about truncation too, because they read the
+    // same predicate: `installed` is cataloged + over_cap, so a walk that hit
+    // kMaxSkillCount leaves it a FLOOR, and a row printed from it alone says
+    // "4096 skills · cap 4096 · default" for a 5000-skill library while the
+    // pane it opens reports the walk truncated. `walk_truncated()` is what the
+    // pane's incomplete() uses, so the row cannot claim a total the pane denies.
+    {
+        Item i;
+        i.primary = "Skills";
+        const auto& st           = m.ui.library.skills_catalog;
+        // Named for what it is: the cap SETTING (0 = unlimited), not a count.
+        // `st.installed` ten lines up is how many skills are on disk, and both
+        // are read in the same expression below.
+        const auto  cap_setting = tools::skills::installed_cap();
+        // A Model whose library has not loaded yet carries a zeroed
+        // CatalogStats; resolve live rather than print "cap 0".
+        auto cap    = st.cap;
+        auto source = st.cap_source;
+        if (cap == 0) {
+            const auto live = tools::skills::current_cap();
+            cap    = live.cap;
+            source = live.source;
+        }
+        i.secondary = std::to_string(st.installed)
+                    + (st.installed == 1 ? " skill" : " skills")
+                    + " \xc2\xb7 cap ";
+        // A switch with no `default`, so a fourth CapSource is a warning here
+        // (this tree does not build with -Werror) instead of silently
+        // degrading to "default".
+        switch (source) {
+            case tools::skills::CapSource::Env:
+                i.secondary += std::to_string(cap) + " \xc2\xb7 from AGENTTY_MAX_SKILLS";
+                break;
+            case tools::skills::CapSource::Settings:
+            case tools::skills::CapSource::Default:
+                // An installed `0` resolves to kMaxSkillCount, a number no one
+                // set and no one should read as a cap: the INSTALLED value is
+                // what says "unlimited". Same helper `agentty skills` and the
+                // cap line in catalog_problems use, so the three cannot drift.
+                i.secondary += tools::skills::cap_display(cap, source, cap_setting)
+                             + " \xc2\xb7 "
+                             + (source == tools::skills::CapSource::Settings
+                                    ? "from settings" : "default");
+                break;
+        }
+        // `installed` is a floor once the walk stopped short, so say so rather
+        // than letting the count pass for a total.
+        if (st.walk_truncated())
+            i.secondary += " \xc2\xb7 truncated";
+        i.hint   = "Enter: configure";
+        i.action = Action::OpenSkillsSettings;
         out.push_back(std::move(i));
     }
 
@@ -625,6 +693,7 @@ const char* pane_label(ListOpen::Pane p) noexcept {
         case ListOpen::Pane::WebSearch:  return "Web Search";
         case ListOpen::Pane::Paste:      return "Paste";
         case ListOpen::Pane::Prefill:    return "Prefill";
+        case ListOpen::Pane::Skills:     return "Skills";
         case ListOpen::Pane::General:    return "General";
     }
     return "";

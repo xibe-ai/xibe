@@ -182,7 +182,8 @@ src/runtime/view/panels/<name>.cpp          its view (Model → Panel::Config)
 ```
 
 models · providers · thread_list · palette · mention · symbol · smart_mode ·
-code_blocks · tool_output · checkpoints · fork · rag · settings_list · todo —
+code_blocks · tool_output · checkpoints · fork · rag · settings_list ·
+skills_settings · todo —
 all follow it. (Small deviations: smart_mode/rag state lives in
 smart_form.hpp/rag.hpp with their form builders; settings_list's state is
 panel/settings/. code_blocks' result card lives with code_blocks — same

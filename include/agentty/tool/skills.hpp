@@ -65,6 +65,7 @@
 // back to the body's first non-blank line. Only an unreadable or empty
 // SKILL.md skips the entry.
 
+#include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -123,14 +124,22 @@ struct Skill {
     std::vector<std::string> resources;
 };
 
-// Discover + parse every skill under the project + user roots. Bounded:
-// at most the catalog cap (kMaxSkills by default; the AGENTTY_MAX_SKILLS
-// env var overrides it per discovery pass — see catalog_cap() in
-// skills.cpp), each body capped at kMaxBodyBytes. Result
-// is cached process-wide keyed by the roots' AND each SKILL.md's mtime
-// (an in-place edit to a skill is picked up next turn). Project skills
-// shadow user skills with the same name.
+// Discover + parse every skill under the project + user roots. Bounded on
+// three axes: the catalog holds at most the cap in force — env
+// AGENTTY_MAX_SKILLS ▷ the installed setting ▷ kMaxSkills, clamped to
+// [8, kMaxSkillCount] — resolved once per pass by compute_cap() /
+// resolve_catalog_cap() in skills.cpp; each body is capped at
+// kMaxBodyBytes; and the candidate WALK stops at kMaxSkillCount, which is
+// reported as CatalogStats::uncounted rather than passing for a complete
+// library. Result is cached process-wide keyed by the roots' AND each
+// SKILL.md's mtime (an in-place edit to a skill is picked up next turn).
+// Project skills shadow user skills with the same name.
 [[nodiscard]] std::vector<Skill> all(Io);
+
+// Where the cap in force came from. Declared here because CatalogStats
+// carries it; the resolution order that produces it is documented at
+// seed_cap/install_cap below.
+enum class CapSource : std::uint8_t { Default, Env, Settings };
 
 // What the catalog is up against: how many skills made it in, how many are
 // on disk, and the cap that decided. The gap is the whole point — a capped
@@ -140,6 +149,11 @@ struct CatalogStats {
     std::size_t cataloged  = 0;  // loadable skills in the catalog
     std::size_t installed  = 0;  // cataloged + what the cap turned away
     std::size_t cap        = 0;  // the cap applied to this pass
+    // Which knob `cap` came from. Carried so the fix line can name the one
+    // that is actually in force: telling a user who set this in
+    // Settings → Skills to "raise AGENTTY_MAX_SKILLS" sends them to a knob
+    // that is not theirs to turn.
+    CapSource   cap_source = CapSource::Default;
 
     // Present on disk but not loadable, each with its own remedy. Kept apart
     // from skipped() because raising the cap fixes none of them.
@@ -147,7 +161,17 @@ struct CatalogStats {
     std::size_t unreadable = 0;  // unreadable, empty, or an empty `name:`
     std::size_t shadowed   = 0;  // lost a name collision to another skill
 
-    // Turned away by the cap — exactly the gap AGENTTY_MAX_SKILLS closes.
+    // How many ROOTS hit the walk bound: the candidate walk stopped at
+    // kMaxSkillCount with entries still unvisited, so each one holds at
+    // least one skill the catalog never saw. A floor, not a total — the walk
+    // does not examine what it did not collect. Kept apart from skipped()
+    // because no cap can bring them back, and because at cap ==
+    // kMaxSkillCount (a setting of 0, "unlimited") skipped() is ZERO while
+    // the catalog is still truncated: the one way a capped catalog reads as
+    // a complete library. Zero before discovery has run.
+    std::size_t uncounted  = 0;
+
+    // Turned away by the cap — exactly the gap the cap raises to close.
     // Zero before discovery has run.
     [[nodiscard]] std::size_t skipped() const noexcept {
         return installed > cataloged ? installed - cataloged : 0;
@@ -155,6 +179,18 @@ struct CatalogStats {
     [[nodiscard]] std::size_t not_loadable() const noexcept {
         return oversized + unreadable + shadowed;
     }
+
+    // The two ways this catalog can be short of the library, each defined ONCE
+    // so the three renderers of it — the Settings door, the Skills pane and
+    // `agentty skills` — cannot disagree about which state they are in. The
+    // pane's Open::incomplete() and the door's row both read these.
+    [[nodiscard]] bool capped() const noexcept { return skipped() > 0; }
+    // The walk stopped before the end of a root, so `installed` is a FLOOR and
+    // not a total. Distinct from capped(): at cap == kMaxSkillCount (a setting
+    // of 0, "unlimited") nothing is over the cap while the catalog is still
+    // truncated, which is the one shape where a capped catalog reads as a
+    // complete library.
+    [[nodiscard]] bool walk_truncated() const noexcept { return uncounted > 0; }
 };
 
 // Read the last discovery's numbers. Cheap and side-effect free: the counts
@@ -163,12 +199,20 @@ struct CatalogStats {
 
 // What the catalog is NOT showing, one line per cause, each naming its own
 // fix — so "raise AGENTTY_MAX_SKILLS" is only ever said when the cap is the
-// reason. Empty when everything on disk is loaded. Plain text (no styling):
-// `agentty skills` prints it and the Skills panel paints it.
+// reason AND the env var is the knob in force; a cap that came from the
+// installed setting names Settings → Skills instead. A walk that stopped at
+// kMaxSkillCount gets its own line, because that case has no knob to raise
+// and no count to show: reporting it as a complete library is the exact
+// failure this feature exists to prevent. Empty when everything on disk is
+// loaded. Plain text (no styling): `agentty skills` prints it and the
+// Skills panel paints it.
 struct CatalogProblem {
     std::string what;     // "3 over the cap of 64"
-    std::string fix;      // "raise it: AGENTTY_MAX_SKILLS=<n>"
-    bool        warn;     // the cap hides skills you meant to use; the rest are notes
+    std::string fix;      // "raise it: AGENTTY_MAX_SKILLS=<n>" when the env
+                          // var is the knob in force, otherwise the setting;
+                          // for a walk that stopped, the bound itself
+    bool        warn;     // a cap or a walk bound hides skills you meant to use;
+                          // the rest are notes
 };
 [[nodiscard]] std::vector<CatalogProblem> catalog_problems(const CatalogStats&);
 
@@ -462,6 +506,67 @@ inline constexpr std::size_t kMaxSkillDepth = 4;
 // Longest derived skill name. A name is typed as `/name`, so one that
 // cannot be typed is not a name.
 inline constexpr std::size_t kMaxSlugLen    = 64;
+// The hard ceiling on BOTH axes of discovery: the largest catalog cap that
+// can be set (env or setting — anything above clamps to this), and the bound
+// on the walk that COUNTS candidates.
+//
+// Counting is why this exists. "How many skills are installed" cannot be
+// answered from a walk that stops at the catalog cap, so the walk is bounded
+// by this instead while the PARSE still stops at `cap`. 4096 is the same
+// ceiling AGENTTY_MAX_SKILLS is clamped to, so the count and the largest
+// legal catalog agree. It is also what "unlimited" (a setting of 0) resolves
+// to: nothing can be discovered past this, so SIZE_MAX would only be a
+// promise the walk cannot keep.
+inline constexpr std::size_t kMaxSkillCount = 4096;
+
+// ── The catalog cap: env ▷ installed setting ▷ default ────────────────────
+//
+// kMaxSkills is the default. AGENTTY_MAX_SKILLS still wins over everything, so
+// a script or a per-invocation override keeps working, and a MALFORMED env
+// value falls through to the installed setting rather than silently reverting
+// to the default — a typo must not override what the user set in
+// Settings → Skills. The installed value is the process-wide slot the pane
+// writes and seed_cap() fills once from settings.json at startup.
+
+// Load the cap from the persisted settings, unless one is already installed.
+// Startup (and each headless entry point) calls this once; the pane installs
+// directly instead, so a live change is never overwritten by a re-seed.
+void seed_cap(Io io);
+
+// Replace the installed cap. nullopt = nothing installed, so the default
+// applies; 0 = unlimited, which resolves to kMaxSkillCount (the walk's own
+// ceiling, since nothing can be discovered past it).
+void install_cap(std::optional<std::size_t> n);
+
+// What is installed, if anything. nullopt means "never set".
+[[nodiscard]] std::optional<std::size_t> installed_cap();
+
+// The cap in force and where it came from.
+struct ResolvedCap {
+    std::size_t cap    = kMaxSkills;
+    CapSource   source = CapSource::Default;
+};
+
+// The cap in force RIGHT NOW, without bumping the resolution counter. This is
+// the reader for a pane that has to show the effective value, and for tests:
+// all(Io) goes through the counting path (debug_cap_resolutions below), so a
+// redraw that used this would neither log nor perturb that count.
+[[nodiscard]] ResolvedCap current_cap() noexcept;
+
+// Render a cap for HUMANS, the one way: an engaged 0 — the "unlimited"
+// setting — prints as the word, every other cap as its number.
+//
+// `cap` is the RESOLVED cap, and compute_cap() maps an installed 0 to
+// kMaxSkillCount, so the resolved number alone cannot say "unlimited": it
+// would print 4096 for a bound nobody set. `installed` is installed_cap()'s
+// value, and only a cap whose SOURCE is the setting can be the engaged 0 (the
+// env var wins over it, so an env cap is never the unlimited one).
+//
+// Exists because the same sentence was rendered three ways and one of them was
+// wrong: `agentty skills` printed "cap 4096" for a setting of 0 while the pane
+// one keystroke away said "unlimited".
+[[nodiscard]] std::string cap_display(std::size_t cap, CapSource source,
+                                      std::optional<std::size_t> installed);
 
 // Test seam: how many times the catalog cap has been resolved from the
 // environment since process start.

@@ -911,6 +911,7 @@ static void render_all_panels(int cols) {
         {"rag",            Msg{OpenRag{}}},
         {"stats",          Msg{OpenStats{}}},
         {"skills",         Msg{OpenSkills{}}},
+        {"skills settings", Msg{OpenSkillsSettings{}}},
         {"todo",           Msg{OpenTodoModal{}}},
         {"code blocks",    Msg{OpenCodeBlocks{}}},
         {"checkpoints",    Msg{OpenCheckpoints{}}},
@@ -1176,6 +1177,14 @@ int main(int argc, char** argv) {
     // the same frame every run (the UI snapshot test sets it).
     if (const char* f = std::getenv("FREEZE_CLOCK"); f && *f == '1')
         maya::testing::freeze_anim_clock(1000);
+
+    // The Skills hub row and the skills-settings pane both name the EFFECTIVE
+    // cap and where it came from, and AGENTTY_MAX_SKILLS beats the setting. A
+    // developer with it exported pins "cap 500 · from AGENTTY_MAX_SKILLS"; CI
+    // without it pins "cap 64 · default" -- the same fixture, two bytes streams.
+    // Clear it so the snapshot is the default cap on every machine, which is
+    // the same reason the sandbox posture below is pinned rather than probed.
+    ::unsetenv("AGENTTY_MAX_SKILLS");
 
     // Install the theme as the LIVE one, not just pass it to render_tree.
     // Style::to_sgr() resolves a slot through theme::live(); with none set

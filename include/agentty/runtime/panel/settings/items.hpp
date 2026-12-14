@@ -43,6 +43,7 @@ enum class Action : std::uint8_t {
     OpenSandbox,   // General: open the Sandbox pane (walls, syscalls, limits)
     OpenWebSearch, // General: open Web Search (web_search policy and services)
     OpenPaste,     // General: open Paste (how Ctrl+V reads the clipboard)
+    OpenSkillsSettings, // General: open Skills (how many skills the model is shown)
     OpenPrefill,   // General: open Prefill (what the turn sends before the prompt)
     OpenList,      // General: open another settings list (Item::target)
 

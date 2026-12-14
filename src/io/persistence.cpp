@@ -3470,6 +3470,11 @@ store::Settings load_settings_from_disk() {
             s.tool_loading = j["tool_loading"].get<std::string>();
         if (j.contains("tool_profile") && j["tool_profile"].is_string())
             s.tool_profile = j["tool_profile"].get<std::string>();
+        // Skill catalog cap: only an unsigned integer counts. A string, a
+        // negative or a float leaves it UNSET, so the shipped default applies
+        // instead of a silent 0 (= unlimited).
+        if (j.contains("max_skills") && j["max_skills"].is_number_unsigned())
+            s.max_skills = j["max_skills"].get<std::size_t>();
         if (j.contains("prefill")) s.prefill = prefill_from_json(j["prefill"]);
 
         // Sandbox policy. Every field falls back to the CURRENT value rather
@@ -3849,12 +3854,13 @@ namespace {
 // that IS here and is absent from what we write was dropped on purpose
 // (reset to its default, or migrated away like provider_keys).
 //
-// tests/settings_merge_test.cpp checks that the writer emits nothing
+// tests/settings_roundtrip_test.cpp checks that the writer emits nothing
 // outside this list, so a new setting can't silently become "unknown".
-constexpr std::array<std::string_view, 35> kSettingsKeys{
+constexpr std::array<std::string_view, 36> kSettingsKeys{
     "always_allow_tools", "auto_compact", "auto_title", "commit_attribution",
     "compact_at", "context_overrides", "effort", "entitlements", "favorite_models",
-    "keep_retrying", "learned_effort_sets", "model_id", "paste", "prefill", "probe_hosts",
+    "keep_retrying", "learned_effort_sets", "max_skills", "model_id", "paste", "prefill",
+    "probe_hosts",
     "profile", "provider", "provider_keys", "provider_models", "questions", "rag",
     "reasoning_echo", "reasoning_effort_overrides", "recent_models",
     "rejected_fields", "sandbox", "session_headers", "show_changes_strip",
@@ -4007,6 +4013,9 @@ json settings_document(const store::Settings& s) {
         j["tool_loading"] = s.tool_loading;
     if (!s.tool_profile.empty() && s.tool_profile != "auto")
         j["tool_profile"] = s.tool_profile;
+    // Skill catalog cap: absent until the user sets one (0 = unlimited, which
+    // IS set, so it is written).
+    if (s.max_skills) j["max_skills"] = *s.max_skills;
     // Prefill: absent while it is the agentty preset (the default).
     if (auto pj = prefill_to_json(s.prefill); !pj.is_null()) j["prefill"] = std::move(pj);
 

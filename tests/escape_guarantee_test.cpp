@@ -96,6 +96,8 @@ const std::vector<Case>& cases() {
          }},
         {pn::Kind::Stats, "stats viewer",
          [](Model& m) { m.ui.panel.descend(pn::Stats{}); }},
+        {pn::Kind::SkillsSettings, "skills settings pane",
+         [](Model& m) { m.ui.panel.descend(pn::SkillsSettings{}); }},
         {pn::Kind::DiffReview, "diff review",
          [](Model& m) { m.ui.panel.descend(pn::DiffReview{{}}); }},
     };
