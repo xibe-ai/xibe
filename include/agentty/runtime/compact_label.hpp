@@ -2,7 +2,7 @@
 // compact_label.hpp — what Settings → Compact at says, for the model in use.
 //
 // compaction_threshold() mixes a fixed cap (cost and recall grow with absolute
-// size) with the window (95%, or the window minus the output floor), so the
+// size) with the window (95%, or the window minus the output reserve), so the
 // same setting fires at 200k on a 1M model and 180k on a 200k one. The label
 // names the point it actually fires at on the current window, and why, instead
 // of a static rule the reader has to work out. Window unknown → the static

@@ -4,6 +4,12 @@ All notable changes to agentty. Versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+- **Auto-compaction works on small local windows.** It kept 20k tokens free
+  for the reply on every window, so on 20k or less it never fired, and a 32k
+  window compacted at 12k. The room kept free is now a tenth of the window,
+  up to 20k: a 32k window compacts at 29k, and 200k and larger are unchanged.
+
 ## [0.9.76] - 2026-12-13
 
 ### Fixed

@@ -5,15 +5,15 @@
 // StreamState::compaction_threshold(compact_at) turns the model's context
 // window into the token count at which background compaction fires.
 // Every request re-reads the live context, so by default it is capped at
-// kAutoCompactCap (200k); below that, 95% of the window with an
-// output-headroom floor (kMinOutputHeadroom) so the reply always has room.
+// kAutoCompactCap (200k); below that, 95% of the window, keeping an output
+// reserve (min(20k, a tenth of the window)) so the reply always has room.
 //
 // Invariants locked here:
-//   • auto: min(95% of window, window - 20k, 200k);
-//   • a 128k window fires at 108k, a 200k window at 180k, a 1M window at 200k;
+//   • auto: min(95% of window, window - reserve, 200k);
+//   • a 128k window fires at 115k, a 200k window at 180k, a 1M window at 200k;
 //   • "near the window" (-1) keeps the old 95% rule (1M → 950k);
 //   • a set value N fires at N, never past the window rule;
-//   • the output-headroom floor is never violated;
+//   • the output reserve is never violated, and small windows still fire;
 //   • bigger window ⇒ never an earlier absolute trigger;
 //   • 0 means "window unknown, never fire".
 
@@ -38,9 +38,6 @@ int threshold_for(int context_max, int compact_at = 0) {
 } // namespace
 
 TEST_CASE("compaction threshold") {
-    constexpr int kFloor = StreamState::kMinOutputHeadroom;  // 20000
-    constexpr int kPct   = StreamState::kSoftFillPct;        // 95
-
     // ── 200k window: 95% = 190k, reserve = 180k → 190k < 180k? no ─────────
     // 95% of 200k = 190000; window - floor = 180000; min = 180000.
     // (On this size the headroom floor binds, giving 180k.)
@@ -79,21 +76,30 @@ TEST_CASE("compaction threshold") {
         std::puts("threshold: Compact at cycles auto → 300k → 400k → 600k → near → auto");
     }
 
-    // ── output-headroom floor is always respected ────────────────────────
+    // ── the output reserve is always respected ───────────────────────────
     {
-        // The threshold never leaves less than kFloor of the window free.
-        for (int w : {50000, 100000, 200000, 500000, 1000000, 2000000}) {
-            assert(threshold_for(w) <= w - kFloor);
+        for (int w : {8192, 16384, 32768, 50000, 100000, 200000, 500000, 1000000, 2000000}) {
+            assert(threshold_for(w) <= w - StreamState::output_reserve(w));
         }
-        // On a small window the floor binds: 100k → 95% = 95k, reserve = 80k.
-        assert(threshold_for(100000) == 100000 - kFloor);
-        std::puts("threshold: output-headroom floor always respected");
+        // Up to 200k the reserve is a tenth of the window, so it binds before 95%.
+        assert(threshold_for(100000) == 90000);
+        std::puts("threshold: output reserve always respected");
+    }
+
+    // ── small windows still compact, near their end ──────────────────────
+    {
+        // A flat 20k reserve gave 0 (never) on 8k-20k and 12k on 32k.
+        assert(threshold_for(8192) == 7373);
+        assert(threshold_for(20000) == 18000);
+        assert(threshold_for(32768) == 29492);
+        assert(threshold_for(65536) == 58983);
+        std::puts("threshold: 8k-64k windows fire at 90% of the window");
     }
 
     // ── monotonic: a bigger window never fires SOONER (absolute tokens) ──
     {
         int prev = -1;
-        for (int w : {100000, 200000, 400000, 1000000, 2000000}) {
+        for (int w : {8192, 16384, 32768, 100000, 200000, 400000, 1000000, 2000000}) {
             const int t = threshold_for(w);
             assert(t >= prev);
             prev = t;
@@ -122,7 +128,7 @@ TEST_CASE("compaction threshold") {
             return compact_at_status(s, compact_at);
         };
         assert(label(1000000, 0) == "auto \xc2\xb7 at 200k (this model's window is 1M)");
-        assert(label(128000, 0) == "auto \xc2\xb7 at 108k, near this model's 128k window");
+        assert(label(128000, 0) == "auto \xc2\xb7 at 115k, near this model's 128k window");
         assert(label(1000000, 300000) == "at 300k (this model's window is 1M)");
         assert(label(200000, 600000)
                == "at 180k, near this model's 200k window (set to 600k)");

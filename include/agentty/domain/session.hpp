@@ -720,7 +720,7 @@ struct StreamState {
     // 95% of a 1M window was the EXPENSIVE choice, and long contexts also
     // degrade recall well before the window is full. So the default caps the
     // live context at kAutoCompactCap; below that, the old rule (95% of the
-    // window, leaving kMinOutputHeadroom free) still decides. 200k is the
+    // window, leaving output_reserve() free) still decides. 200k is the
     // cost optimum: a compaction leaves ~32k (measured on real threads), so
     // it still runs many turns apart, and it fires only when a turn ends, so
     // a long task is never cut off mid-run to summarise. Cache misses make a
@@ -744,15 +744,16 @@ struct StreamState {
         if (v < 0)  return "near the window \xc2\xb7 most context, every request re-reads it all";
         return "at " + std::to_string(v / 1000) + "k tokens";
     }
-    // Absolute floor of output headroom, in tokens, that MUST stay free
-    // regardless of the percentage so the next turn's reply always has room.
-    // On a small window 95 % could leave too little for a full answer; on a
-    // 1 M window 5 % is already 50 k — far more than any single reply needs —
-    // so the effective threshold is min(95 % of window, window - floor).
-    static constexpr int kMinOutputHeadroom = 20000;
+    // Room kept free for the next reply: kMaxOutputReserve, or a tenth of the
+    // window when that is smaller. A flat 20k left nothing on windows of 20k
+    // or less (auto-compaction never fired) and fired a 32k window at 12k.
+    static constexpr int kMaxOutputReserve = 20000;
+    [[nodiscard]] static constexpr long output_reserve(long window) noexcept {
+        return window / 10 < kMaxOutputReserve ? window / 10 : kMaxOutputReserve;
+    }
 
     // The token count at which background auto-compaction should fire:
-    // min(kSoftFillPct% of context_max, context_max - kMinOutputHeadroom),
+    // min(kSoftFillPct% of context_max, context_max - output_reserve),
     // then capped by `compact_at` (see kAutoCompactCap). 0 = window unknown
     // → never fire.
     [[nodiscard]] int compaction_threshold(int compact_at = 0) const noexcept {
@@ -760,7 +761,7 @@ struct StreamState {
         const long soft =
             static_cast<long>(context_max) * kSoftFillPct / 100;
         const long reserve_cap =
-            static_cast<long>(context_max) - kMinOutputHeadroom;
+            static_cast<long>(context_max) - output_reserve(context_max);
         long thr = soft < reserve_cap ? soft : reserve_cap;
         const long cap = compact_at == 0 ? kAutoCompactCap
                        : compact_at > 0  ? compact_at

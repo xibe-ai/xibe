@@ -1171,7 +1171,7 @@ Cmd finalize_turn(Model& m, StopReason stop_reason) {
     // the user still gets through their next turn via soft-trim.
     // Threshold is StreamState::compaction_threshold(compact_at): by default
     // the live context is capped at kAutoCompactCap (200k), because every
-    // request re-reads it; below that, min(95 % of the window, window - 20k).
+    // request re-reads it; below that, min(95 % of the window, window - reserve).
     // The summarised slice is bounded in wire_messages_for_compaction so the
     // summary request itself stays cheap even on a 1 M window.
     if (due_for_compaction(m)) {
