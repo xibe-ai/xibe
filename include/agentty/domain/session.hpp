@@ -19,6 +19,7 @@
 #include <maya/core/motion.hpp>   // anim::Motion (self-ticking disp_rate)
 #include <maya/widget/agentty/spinner.hpp>
 
+#include "agentty/domain/compact_at.hpp"
 #include "agentty/domain/compaction_style.hpp"
 #include "agentty/domain/complexity.hpp"
 #include "agentty/domain/id.hpp"
@@ -708,67 +709,10 @@ struct StreamState {
     // band so a corrupt reading can't disable the safety trigger.
     double est_calibration = 1.0;
 
-    // Where background auto-compaction fires.
-    //
-    // Every request READS the whole live context from the prompt cache at
-    // 0.1x input, so a big live context costs on every single request; a
-    // compaction costs once (a summary, then re-caching the small result).
-    // Per request, compacting at T costs about 0.05*(S+T) + g*C/(T-S)
-    // (S = size after compaction, g = growth per request, C = one compaction):
-    // with g ~ 4k, S ~ 60k, C ~ 160k token-equivalents (measured on real
-    // threads) that is ~52k at 950k, ~25k at 400k, ~18k at 200k. Riding to
-    // 95% of a 1M window was the EXPENSIVE choice, and long contexts also
-    // degrade recall well before the window is full. So the default caps the
-    // live context at kAutoCompactCap; below that, the old rule (95% of the
-    // window, leaving output_reserve() free) still decides. 200k is the
-    // cost optimum: a compaction leaves ~32k (measured on real threads), so
-    // it still runs many turns apart, and it fires only when a turn ends, so
-    // a long task is never cut off mid-run to summarise. Cache misses make a
-    // big context dearer still: each one re-bills it whole.
-    static constexpr int kSoftFillPct = 95;
-    static constexpr int kAutoCompactCap = 200000;
-    // Settings → Compact at: 0 = auto (the cap above), -1 = near the window
-    // (no cap: the old behaviour), N > 0 = at N tokens.
-    static constexpr int kCompactNearWindow = -1;
-    // The values Settings → Compact at cycles through, and how each reads.
-    static constexpr int kCompactAtCycle[] = {0, 300000, 400000, 600000, kCompactNearWindow};
-    [[nodiscard]] static int next_compact_at(int v) noexcept {
-        constexpr int n = static_cast<int>(std::size(kCompactAtCycle));
-        for (int i = 0; i < n; ++i)
-            if (kCompactAtCycle[i] == v) return kCompactAtCycle[(i + 1) % n];
-        return 0;   // a hand-set value: back to auto
-    }
-    [[nodiscard]] static std::string compact_at_label(int v) {
-        if (v == 0) return "auto \xc2\xb7 at " + std::to_string(kAutoCompactCap / 1000)
-                         + "k, or near the window if it is smaller";
-        if (v < 0)  return "near the window \xc2\xb7 most context, every request re-reads it all";
-        return "at " + std::to_string(v / 1000) + "k tokens";
-    }
-    // Room kept free for the next reply: kMaxOutputReserve, or a tenth of the
-    // window when that is smaller. A flat 20k left nothing on windows of 20k
-    // or less (auto-compaction never fired) and fired a 32k window at 12k.
-    static constexpr int kMaxOutputReserve = 20000;
-    [[nodiscard]] static constexpr long output_reserve(long window) noexcept {
-        return window / 10 < kMaxOutputReserve ? window / 10 : kMaxOutputReserve;
-    }
-
-    // The token count at which background auto-compaction should fire:
-    // min(kSoftFillPct% of context_max, context_max - output_reserve),
-    // then capped by `compact_at` (see kAutoCompactCap). 0 = window unknown
-    // → never fire.
-    [[nodiscard]] int compaction_threshold(int compact_at = 0) const noexcept {
-        if (context_max <= 0) return 0;
-        const long soft =
-            static_cast<long>(context_max) * kSoftFillPct / 100;
-        const long reserve_cap =
-            static_cast<long>(context_max) - output_reserve(context_max);
-        long thr = soft < reserve_cap ? soft : reserve_cap;
-        const long cap = compact_at == 0 ? kAutoCompactCap
-                       : compact_at > 0  ? compact_at
-                                         : thr;   // near the window
-        if (cap < thr) thr = cap;
-        if (thr < 0) thr = 0;
-        return static_cast<int>(thr);
+    // Where background auto-compaction fires on the current window, for the
+    // Settings value `at` (see domain/compact_at.hpp). 0 = never.
+    [[nodiscard]] int compaction_threshold(CompactAt at = CompactAt::Auto) const noexcept {
+        return compaction::threshold(context_max, at);
     }
 
     // ── Idle cache-lapse pre-compaction ──────────────────────────────────

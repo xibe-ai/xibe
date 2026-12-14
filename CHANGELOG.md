@@ -4,11 +4,25 @@ All notable changes to agentty. Versions follow [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+- **One Auto-compact setting.** Settings → General had two rows, an on/off
+  switch and *Compact at* (auto / 300k / 400k / 600k / near the window), and
+  the token steps did nothing on any window under about 210k. They are now
+  one row: **off · auto · 50% · 65% · 80% · 95%**. *auto* is the default and
+  still caps the live context at 200k. A percentage is a share of the room
+  the conversation has, after the reply's reserve and about 15k for the
+  system prompt and tools, so it means the same on a 32k local model as on
+  a 1M one, and no step can fall under the fixed part and compact every
+  turn. The row names the size it fires at for the model in use (auto: 200k
+  on a 1M model, 172k on a 200k one, was 180k). Existing settings carry
+  over: off stays off, near the window becomes 95%, and a token step becomes
+  auto.
+
 ### Fixed
 - **Auto-compaction works on small local windows.** It kept 20k tokens free
   for the reply on every window, so on 20k or less it never fired, and a 32k
   window compacted at 12k. The room kept free is now a tenth of the window,
-  up to 20k: a 32k window compacts at 29k, and 200k and larger are unchanged.
+  up to 20k: a 32k window compacts at about 29k.
 
 ## [0.9.76] - 2026-12-13
 

@@ -3436,12 +3436,19 @@ store::Settings load_settings_from_disk() {
         s.show_changes_strip = j.value("show_changes_strip", false);
         s.show_reasoning     = j.value("show_reasoning", false);
         s.auto_title         = j.value("auto_title", true);
-        s.auto_compact       = j.value("auto_compact", true);
-        // -1 (near the window) or a token count; anything else is "auto".
-        if (const auto it = j.find("compact_at"); it != j.end() && it->is_number_integer()) {
-            const auto v = it->get<long long>();
-            if (v == -1 || (v >= 50000 && v <= 10000000)) s.compact_at = static_cast<int>(v);
+        // Older builds wrote a token count (-1 = near the window) and a
+        // separate "auto_compact" switch. A token count has no share of an
+        // unknown window, so it reads as auto.
+        if (const auto it = j.find("compact_at"); it != j.end()) {
+            if (it->is_string()) {
+                if (auto c = equiv::string_to_compact_at(it->get_ref<const std::string&>()))
+                    s.compact_at = *c;
+            } else if (it->is_number_integer() && it->get<long long>() == -1) {
+                s.compact_at = CompactAt::Pct95;
+            }
         }
+        if (const auto it = j.find("auto_compact"); it != j.end() && it->is_boolean() && !it->get<bool>())
+            s.compact_at = CompactAt::Off;
         // Settings → Subagents: { "<type>|*": {model, effort, provider} }.
         // A malformed entry is skipped, never fatal.
         if (const auto it = j.find("subagents"); it != j.end() && it->is_object()) {
@@ -3974,8 +3981,10 @@ json settings_document(const store::Settings& s) {
     if (s.show_reasoning)     j["show_reasoning"] = true;
     // Only persisted when turned OFF (default is on).
     if (!s.auto_title)        j["auto_title"] = false;
-    if (!s.auto_compact)      j["auto_compact"] = false;
-    if (s.compact_at != 0)    j["compact_at"] = s.compact_at;
+    // "auto_compact" is read for migration (above) and dropped here: "off" is
+    // now a value of compact_at.
+    if (s.compact_at != CompactAt::Auto)
+        j["compact_at"] = std::string{equiv::compact_at_to_string(s.compact_at)};
     if (!s.subagent_models.empty()) {
         json sa = json::object();
         for (const auto& [type, o] : s.subagent_models) {

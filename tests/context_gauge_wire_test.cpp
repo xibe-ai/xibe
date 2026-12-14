@@ -333,7 +333,7 @@ TEST_CASE("gauge: a finished compaction drops the gauge to the compacted size") 
     CHECK(m.s.tokens_in < 60000);
 }
 
-TEST_CASE("compaction: auto_compact off keeps a full thread from compacting") {
+TEST_CASE("compaction: Auto-compact off keeps a full thread from compacting") {
     install_stub_deps();
     // Over the threshold, so a finished turn would compact on its own.
     auto full_thread = [] {
@@ -365,16 +365,19 @@ TEST_CASE("compaction: auto_compact off keeps a full thread from compacting") {
     };
 
     Model on = full_thread();
-    CHECK(on.d.persisted.auto_compact);
+    CHECK(on.d.persisted.compact_at == CompactAt::Auto);
     CHECK(turn_compacts(std::move(on)));
 
+    // Off is a value of the one Auto-compact row, reached by cycling it.
     Model off = full_thread();
-    off = app::update(std::move(off), Msg{ToggleAutoCompact{}}).first;
-    CHECK_FALSE(off.d.persisted.auto_compact);
+    for (int i = 0; i < 10 && off.d.persisted.compact_at != CompactAt::Off; ++i)
+        off = app::update(std::move(off), Msg{CycleCompactAt{}}).first;
+    CHECK(off.d.persisted.compact_at == CompactAt::Off);
     CHECK_FALSE(turn_compacts(std::move(off)));
 
     const auto rows = settings::items_for(off, settings::Category::General);
-    CHECK(std::ranges::any_of(rows, [](const auto& r) { return r.primary == "Auto-compact"; }));
+    CHECK(std::ranges::count_if(rows, [](const auto& r) { return r.primary == "Auto-compact"; }) == 1);
+    CHECK_FALSE(std::ranges::any_of(rows, [](const auto& r) { return r.primary == "Compact at"; }));
 }
 
 TEST_CASE("compaction: a window that shrinks under the thread compacts at once") {
@@ -408,12 +411,12 @@ TEST_CASE("compaction: a window that shrinks under the thread compacts at once")
     // The window grew, or did not change: nothing to do now.
     CHECK_FALSE(asks(app::detail::compact_if_window_shrank(big, 100000)));
     CHECK_FALSE(asks(app::detail::compact_if_window_shrank(big, 200000)));
-    // Still fits under the new trigger (180k on a 200k window).
+    // Still fits under the new trigger (171k on a 200k window).
     Model small = thread_of(120000);
     CHECK_FALSE(asks(app::detail::compact_if_window_shrank(small, 1000000)));
     // Auto-compaction off: the user compacts by hand.
     Model off = thread_of(300000);
-    off.d.persisted.auto_compact = false;
+    off.d.persisted.compact_at = CompactAt::Off;
     CHECK_FALSE(asks(app::detail::compact_if_window_shrank(off, 1000000)));
 }
 

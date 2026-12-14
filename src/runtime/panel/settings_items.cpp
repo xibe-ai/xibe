@@ -107,16 +107,6 @@ std::vector<Item> general(const Model& m) {
     {
         Item i;
         i.primary   = "Auto-compact";
-        i.secondary = m.d.persisted.auto_compact
-            ? "on \xc2\xb7 summarises older turns when the context nears its limit"
-            : "off \xc2\xb7 only /compact does it; old turns are trimmed to fit";
-        i.hint      = "Enter: toggle";
-        i.action    = Action::ToggleAutoCompact;
-        out.push_back(std::move(i));
-    }
-    {
-        Item i;
-        i.primary   = "Compact at";
         i.secondary = compact_at_status(m.s, m.d.persisted.compact_at);
         i.hint      = "Enter: cycle";
         i.action    = Action::CycleCompactAt;

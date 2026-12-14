@@ -1463,9 +1463,7 @@ struct CycleProfile {};
 struct ToggleChangesStrip {};
 // Name new chats with the utility model after their first reply.
 struct ToggleAutoTitle {};
-// Compact the context on its own when it nears the window.
-struct ToggleAutoCompact {};
-// Settings → Compact at: auto → 200k → 300k → 600k → near the window.
+// Settings -> Auto-compact: auto, 50%, 65%, 80%, 95%, off.
 struct CycleCompactAt {};
 struct ToggleCommitAttribution {};
 // Keep retrying temporary errors until it works or Esc (#131).
@@ -1773,7 +1771,7 @@ using SandboxMsg = std::variant<
     SandboxEditList, SandboxListKey, SandboxListPaste, SandboxListClose>;
 
 using MetaMsg = std::variant<
-    CompactContext, CycleProfile, ToggleChangesStrip, ToggleAutoTitle, ToggleAutoCompact, CycleCompactAt, ToggleCommitAttribution, ToggleKeepRetrying, ToggleQuestions, CycleToolLoading, CycleToolProfile,
+    CompactContext, CycleProfile, ToggleChangesStrip, ToggleAutoTitle, CycleCompactAt, ToggleCommitAttribution, ToggleKeepRetrying, ToggleQuestions, CycleToolLoading, CycleToolProfile,
     RestoreCheckpoint, CheckpointRestored,
     ToggleRetrievedExpanded,
     TerminalFocus,

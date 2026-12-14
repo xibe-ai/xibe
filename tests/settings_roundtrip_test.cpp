@@ -71,16 +71,40 @@ TEST_CASE("settings round-trip: subagent models and the compaction point survive
     agentty::smart::SlotOverride off;
     off.model = "claude-opus-4-5"; off.set = true; off.effort = agentty::Effort::None;
     s.subagent_models = {{"explorer", ex}, {"*", all}, {"reviewer", off}};
-    s.compact_at = 300000;
+    s.compact_at = agentty::CompactAt::Pct65;
     const auto back = save_and_reload(s);
     CHECK(back.subagent_models == s.subagent_models);
     // Unset effort reads back as Auto (= the parent turn's), explicit off as off.
     CHECK(back.subagent_models.at("*").effort == agentty::Effort::Auto);
     CHECK(back.subagent_models.at("reviewer").effort == agentty::Effort::None);
-    CHECK(back.compact_at == 300000);
-    // Not `near`: <windows.h> defines it as an empty macro.
-    agentty::store::Settings near_end; near_end.compact_at = -1;
-    CHECK(save_and_reload(near_end).compact_at == -1);
+    CHECK(back.compact_at == agentty::CompactAt::Pct65);
+    agentty::store::Settings never; never.compact_at = agentty::CompactAt::Off;
+    CHECK(save_and_reload(never).compact_at == agentty::CompactAt::Off);
+}
+
+TEST_CASE("settings migration: the two compaction keys become one Auto-compact value") {
+    TmpHome home{"compact-at"};
+    const auto io = ::agentty::IoAccess::grant();
+    auto load = [&](const char* doc) {
+        { std::ofstream(home.dir / "settings.json") << doc; }
+        return persistence::load_settings(io).compact_at;
+    };
+    using agentty::CompactAt;
+    CHECK(load("{\"compact_at\": -1}") == CompactAt::Pct95);        // near the window
+    CHECK(load("{\"compact_at\": 300000}") == CompactAt::Auto);     // no share of an unknown window
+    CHECK(load("{\"auto_compact\": false}") == CompactAt::Off);
+    CHECK(load("{\"auto_compact\": false, \"compact_at\": -1}") == CompactAt::Off);
+    CHECK(load("{\"compact_at\": \"80%\"}") == CompactAt::Pct80);
+    CHECK(load("{\"compact_at\": \"90%\"}") == CompactAt::Auto);    // hand-edited, unknown
+    // Saving writes the new key only, so the old switch cannot come back.
+    CHECK(load("{\"auto_compact\": false}") == CompactAt::Off);
+    auto s = persistence::load_settings(io);
+    s.compact_at = CompactAt::Pct80;
+    maya::thread_root([&](const maya::unlocked& c) { persistence::save_settings(io, c, s); });
+    std::string now;
+    { std::ifstream f(home.dir / "settings.json"); now.assign(std::istreambuf_iterator<char>(f), {}); }
+    CHECK(now.find("\"compact_at\": \"80%\"") != std::string::npos);
+    CHECK(now.find("auto_compact") == std::string::npos);
 }
 
 TEST_CASE("settings round-trip: every appearance pref survives a reload") {

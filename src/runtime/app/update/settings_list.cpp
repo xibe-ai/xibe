@@ -326,9 +326,6 @@ Cmd settings_list_update(Model& m, msg::SettingsListMsg sm) {
                 case se::Action::ToggleAutoTitle: {
                     return reenter(m, Msg{ToggleAutoTitle{}});
                 }
-                case se::Action::ToggleAutoCompact: {
-                    return reenter(m, Msg{ToggleAutoCompact{}});
-                }
                 case se::Action::CycleCompactAt: {
                     return reenter(m, Msg{CycleCompactAt{}});
                 }

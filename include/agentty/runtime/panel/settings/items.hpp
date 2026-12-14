@@ -48,8 +48,7 @@ enum class Action : std::uint8_t {
 
     ToggleChangesStrip, // General: show/hide the persistent "N changes" banner
     ToggleAutoTitle,    // General: name new chats with the utility model
-    ToggleAutoCompact,  // General: compact the context on its own near the window
-    CycleCompactAt,     // General: where auto-compaction fires
+    CycleCompactAt,     // General: where auto-compaction fires, or off
     ToggleCommitAttribution,   // General: name the model in agent commits
     ToggleKeepRetrying,        // General: retry temporary errors until Esc (#131)
     ToggleQuestions,           // General: let the agent ask clarifying questions

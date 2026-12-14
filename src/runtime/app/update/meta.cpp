@@ -129,7 +129,7 @@ int resolved_context_max(const Model& m, std::string_view provider_id) {
 
 bool due_for_compaction(const Model& m) {
     if (!m.s.is_idle() || m.s.compacting || m.s.autocompact_disabled
-        || !m.d.persisted.auto_compact || m.s.context_max <= 0
+        || m.d.persisted.compact_at == CompactAt::Off || m.s.context_max <= 0
         || !m.ui.composer.queued.empty() || m.d.current.messages.empty())
         return false;
     const int threshold = m.s.compaction_threshold(m.d.persisted.compact_at);
@@ -254,19 +254,10 @@ Cmd meta_update(Model& m, msg::MetaMsg mm) {
             return Cmd::batch(std::move(save), std::move(toast));
         },
 
-        [&](ToggleAutoCompact) -> Cmd {
-            m.d.persisted.auto_compact = !m.d.persisted.auto_compact;
-            auto save = save_record(m);
-            auto cmd = set_status_toast(m, m.d.persisted.auto_compact
-                ? "auto-compact: on"
-                : "auto-compact: off \xc2\xb7 /compact when you want it");
-            return Cmd::batch(std::move(save), std::move(cmd));
-        },
-
         [&](CycleCompactAt) -> Cmd {
-            m.d.persisted.compact_at = StreamState::next_compact_at(m.d.persisted.compact_at);
+            m.d.persisted.compact_at = next_compact_at(m.d.persisted.compact_at);
             auto save = save_record(m);
-            auto cmd = set_status_toast(m, "compact: "
+            auto cmd = set_status_toast(m, "auto-compact: "
                 + compact_at_status(m.s, m.d.persisted.compact_at));
             return Cmd::batch(std::move(save), std::move(cmd));
         },
@@ -1003,7 +994,7 @@ Cmd meta_update(Model& m, msg::MetaMsg mm) {
             if (m.s.is_idle()
                 && !m.s.compacting
                 && !m.s.autocompact_disabled
-                && m.d.persisted.auto_compact
+                && m.d.persisted.compact_at != CompactAt::Off
                 && !m.d.current.messages.empty()) {
                 const int est = static_cast<int>(
                     cmd::estimate_wire_tokens(m.d.current) * m.s.est_calibration);

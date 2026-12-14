@@ -1,21 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// compaction_threshold_test.cpp — the auto-compaction trigger math.
+// compaction_threshold_test.cpp - the auto-compaction trigger as the app sees it.
 //
-// StreamState::compaction_threshold(compact_at) turns the model's context
-// window into the token count at which background compaction fires.
-// Every request re-reads the live context, so by default it is capped at
-// kAutoCompactCap (200k); below that, 95% of the window, keeping an output
-// reserve (min(20k, a tenth of the window)) so the reply always has room.
-//
-// Invariants locked here:
-//   • auto: min(95% of window, window - reserve, 200k);
-//   • a 128k window fires at 115k, a 200k window at 180k, a 1M window at 200k;
-//   • "near the window" (-1) keeps the old 95% rule (1M → 950k);
-//   • a set value N fires at N, never past the window rule;
-//   • the output reserve is never violated, and small windows still fire;
-//   • bigger window ⇒ never an earlier absolute trigger;
-//   • 0 means "window unknown, never fire".
+// StreamState::compaction_threshold(CompactAt) turns the model's context
+// window into the token count at which background compaction fires. The
+// laws of the math itself (reserve kept, never under the fixed part,
+// monotone in step and window) are static_asserts in src/domain/compact_at.cpp;
+// this covers the StreamState wiring, the Settings label and the idle trigger.
 
 #include "agtest.hpp"
 
@@ -25,93 +16,52 @@
 #include <cassert>
 #include <string>
 
+using agentty::CompactAt;
 using agentty::StreamState;
 
 namespace {
 
-int threshold_for(int context_max, int compact_at = 0) {
+int threshold_for(int context_max, CompactAt at = CompactAt::Auto) {
     StreamState s;
     s.context_max = context_max;
-    return s.compaction_threshold(compact_at);
+    return s.compaction_threshold(at);
 }
 
 } // namespace
 
 TEST_CASE("compaction threshold") {
-    // ── 200k window: 95% = 190k, reserve = 180k → 190k < 180k? no ─────────
-    // 95% of 200k = 190000; window - floor = 180000; min = 180000.
-    // (On this size the headroom floor binds, giving 180k.)
+    // auto: the 200k cap on big windows, 95% of the room below it.
     {
-        assert(threshold_for(200000) == 180000);
-        std::puts("threshold: 200k window fires at 180k (headroom-floor bound)");
+        assert(threshold_for(1000000) == 200000);
+        assert(threshold_for(2000000) == 200000);
+        assert(threshold_for(200000) == 171750);
+        assert(threshold_for(128000) == 110190);
+        std::puts("threshold: auto caps at 200k, fires at 95% of the room below it");
     }
 
-    // ── 400k window: auto caps it at 200k; a set 400k gets the 95% rule ──
+    // A step fires exactly where it says, even past the cap.
     {
-        assert(threshold_for(400000) == StreamState::kAutoCompactCap);
-        // 95% of 400k = 380000; window - 20k = 380000; min = 380000.
-        assert(threshold_for(400000, 400000) == 380000);
-        std::puts("threshold: 400k window fires at 200k (auto) or 380k (set to 400k)");
+        assert(threshold_for(1000000, CompactAt::Pct50) == 497500);
+        assert(threshold_for(1000000, CompactAt::Pct95) == 931750);
+        std::puts("threshold: 1M fires at 497k (50%) or 931k (95%)");
     }
 
-    // ── 1M window: auto caps the live context at 200k ───────────────────────
+    // Small windows: steps share the room the conversation has.
     {
-        assert(threshold_for(1000000) == StreamState::kAutoCompactCap);
-        assert(threshold_for(2000000) == StreamState::kAutoCompactCap);
-        // "near the window" keeps the old deep rule.
-        assert(threshold_for(1000000, StreamState::kCompactNearWindow) == 950000);
-        assert(threshold_for(2000000, StreamState::kCompactNearWindow) == 1900000);
-        // A set value fires there, but never past the window rule.
-        assert(threshold_for(1000000, 300000) == 300000);
-        assert(threshold_for(200000, 600000) == 180000);
-        std::puts("threshold: 1M auto caps at 200k; near-window and set values honoured");
+        // Window 32768: reserve 3276, fixed part 14746, room 14746. A share of
+        // the whole window (50% = 16k) would sit about on the fixed part.
+        assert(threshold_for(32768, CompactAt::Pct50) == 22119);
+        assert(threshold_for(32768, CompactAt::Pct95) == 28754);
+        assert(threshold_for(8192, CompactAt::Pct50) > 0);   // a flat 20k reserve gave 0
+        std::puts("threshold: 32k fires at 22k (50%) to 28k (95%)");
     }
 
-    // ── the setting cycles through every value and back to auto ──────────
+    // Off and an unknown window never fire.
     {
-        int v = 0, steps = 0;
-        do { v = StreamState::next_compact_at(v); ++steps; } while (v != 0 && steps < 10);
-        assert(v == 0 && steps == 5);
-        assert(StreamState::next_compact_at(123456) == 0);   // hand-set → auto
-        std::puts("threshold: Compact at cycles auto → 300k → 400k → 600k → near → auto");
-    }
-
-    // ── the output reserve is always respected ───────────────────────────
-    {
-        for (int w : {8192, 16384, 32768, 50000, 100000, 200000, 500000, 1000000, 2000000}) {
-            assert(threshold_for(w) <= w - StreamState::output_reserve(w));
-        }
-        // Up to 200k the reserve is a tenth of the window, so it binds before 95%.
-        assert(threshold_for(100000) == 90000);
-        std::puts("threshold: output reserve always respected");
-    }
-
-    // ── small windows still compact, near their end ──────────────────────
-    {
-        // A flat 20k reserve gave 0 (never) on 8k-20k and 12k on 32k.
-        assert(threshold_for(8192) == 7373);
-        assert(threshold_for(20000) == 18000);
-        assert(threshold_for(32768) == 29492);
-        assert(threshold_for(65536) == 58983);
-        std::puts("threshold: 8k-64k windows fire at 90% of the window");
-    }
-
-    // ── monotonic: a bigger window never fires SOONER (absolute tokens) ──
-    {
-        int prev = -1;
-        for (int w : {8192, 16384, 32768, 100000, 200000, 400000, 1000000, 2000000}) {
-            const int t = threshold_for(w);
-            assert(t >= prev);
-            prev = t;
-        }
-        std::puts("threshold: monotonic non-decreasing in window size");
-    }
-
-    // ── unknown window never fires ───────────────────────────────────────
-    {
+        assert(threshold_for(1000000, CompactAt::Off) == 0);
         assert(threshold_for(0) == 0);
         assert(threshold_for(-5) == 0);
-        std::puts("threshold: unknown/zero window never triggers");
+        std::puts("threshold: off and unknown windows never trigger");
     }
 
     // ── the Settings label names where it fires on THIS window ───────────
@@ -119,24 +69,25 @@ TEST_CASE("compaction threshold") {
         using agentty::compact_at_status;
         using agentty::token_count_short;
         assert(token_count_short(128000) == "128k");
+        assert(token_count_short(32768) == "32k");
         assert(token_count_short(1000000) == "1M");
         assert(token_count_short(1048576) == "1.05M");
         assert(token_count_short(1500000) == "1.5M");
-        auto label = [](int window, int compact_at) {
+        auto label = [](int window, CompactAt at) {
             StreamState s;
             s.context_max = window;
-            return compact_at_status(s, compact_at);
+            return compact_at_status(s, at);
         };
-        assert(label(1000000, 0) == "auto \xc2\xb7 at 200k (this model's window is 1M)");
-        assert(label(128000, 0) == "auto \xc2\xb7 at 115k, near this model's 128k window");
-        assert(label(1000000, 300000) == "at 300k (this model's window is 1M)");
-        assert(label(200000, 600000)
-               == "at 180k, near this model's 200k window (set to 600k)");
-        assert(label(1000000, StreamState::kCompactNearWindow)
-               == "near the window \xc2\xb7 at 950k of 1M, every request re-reads it all");
-        // Window not known yet: the static rule.
-        assert(label(0, 0) == StreamState::compact_at_label(0));
-        std::puts("threshold: Compact at label follows the current window");
+        assert(label(1000000, CompactAt::Auto) == "auto \xc2\xb7 at 200k of this model's 1M window");
+        assert(label(128000, CompactAt::Auto) == "auto \xc2\xb7 at 110k of this model's 128k window");
+        assert(label(32768, CompactAt::Pct50) == "50% \xc2\xb7 at 22k of this model's 32k window");
+        assert(label(1000000, CompactAt::Off)
+               == "off \xc2\xb7 only /compact summarises; old turns are trimmed to fit");
+        // Window not known yet: what the value means.
+        assert(label(0, CompactAt::Auto)
+               == "auto \xc2\xb7 at 200k, or near the window if it is smaller");
+        assert(label(0, CompactAt::Pct80) == "80% \xc2\xb7 of the room the conversation has");
+        std::puts("threshold: Auto-compact label follows the current window");
     }
 
     // ── idle cache-lapse pre-compaction ──────────────────────────────────

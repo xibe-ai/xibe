@@ -1,12 +1,10 @@
 #pragma once
-// compact_label.hpp — what Settings → Compact at says, for the model in use.
+// compact_label.hpp - what Settings -> Auto-compact says, for the model in use.
 //
-// compaction_threshold() mixes a fixed cap (cost and recall grow with absolute
-// size) with the window (95%, or the window minus the output reserve), so the
-// same setting fires at 200k on a 1M model and 180k on a 200k one. The label
-// names the point it actually fires at on the current window, and why, instead
-// of a static rule the reader has to work out. Window unknown → the static
-// StreamState::compact_at_label.
+// The same value fires at different sizes on different windows (auto caps at
+// 200k on a 1M model; a step is a share of the conversation room), so the
+// label names the prompt size it fires at on the current window. Window
+// unknown -> what the value means.
 
 #include <cstdio>
 #include <string>
@@ -24,27 +22,24 @@ namespace agentty {
         else if (hundredths % 10 == 0) std::snprintf(buf, sizeof buf, "%ld.%ldM", hundredths / 100, (hundredths / 10) % 10);
         else                           std::snprintf(buf, sizeof buf, "%ld.%02ldM", hundredths / 100, hundredths % 100);
     } else {
-        std::snprintf(buf, sizeof buf, "%ldk", (n + 500) / 1000);
+        // Truncated: a 32768 window is "32k", the name local windows go by.
+        std::snprintf(buf, sizeof buf, "%ldk", n / 1000);
     }
     return buf;
 }
 
-[[nodiscard]] inline std::string compact_at_status(const StreamState& s, int compact_at) {
-    const int thr = s.compaction_threshold(compact_at);
-    if (s.context_max <= 0 || thr <= 0) return StreamState::compact_at_label(compact_at);
-    const std::string at  = token_count_short(thr);
-    const std::string win = token_count_short(s.context_max);
-    const char* dot = " \xc2\xb7 ";
-    if (compact_at < 0)
-        return "near the window" + std::string{dot} + "at " + at + " of " + win
-             + ", every request re-reads it all";
-    const int cap = compact_at == 0 ? StreamState::kAutoCompactCap : compact_at;
-    const std::string head = compact_at == 0 ? "auto" + std::string{dot} : std::string{};
-    if (thr >= cap)
-        return head + "at " + at + " (this model's window is " + win + ")";
-    // Auto has no number of its own to name; a set value says what was asked.
-    return head + "at " + at + ", near this model's " + win + " window"
-         + (compact_at == 0 ? std::string{} : " (set to " + token_count_short(cap) + ")");
+[[nodiscard]] inline std::string compact_at_status(const StreamState& s, CompactAt at) {
+    const std::string dot = " \xc2\xb7 ";
+    const std::string name{equiv::compact_at_to_string(at)};
+    if (at == CompactAt::Off)
+        return name + dot + "only /compact summarises; old turns are trimmed to fit";
+    const int thr = s.compaction_threshold(at);
+    if (thr <= 0)
+        return at == CompactAt::Auto
+            ? name + dot + "at " + token_count_short(compaction::kAutoCap) + ", or near the window if it is smaller"
+            : name + dot + "of the room the conversation has";
+    return name + dot + "at " + token_count_short(thr) + " of this model's "
+         + token_count_short(s.context_max) + " window";
 }
 
 }  // namespace agentty
