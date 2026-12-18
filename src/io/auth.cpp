@@ -51,7 +51,10 @@
 
 #include "xibe/auth/cred_crypt.hpp"
 #include "xibe/auth/keystore.hpp"
+#include "xibe/auth/accounts.hpp"
+#include "xibe/auth/keys.hpp"
 #include "xibe/io/http.hpp"
+#include "xibe/provider/kimi/kimi_oauth.hpp"
 #include "xibe/util/env.hpp"
 
 #if MAYA_OS_WINDOWS
@@ -1265,7 +1268,14 @@ int cmd_logout(Io io, const maya::unlocked& cap) {
 }
 
 int cmd_status(Io io, const maya::unlocked& cap) {
-    std::cout << "Credentials file: " << credentials_path().string() << "\n";
+    // This command is the ONE place a user looks to answer "what is saved?".
+    // It used to report only credentials.json — the legacy single Anthropic
+    // credential — so a workspace whose keys live in provider-keys.json (every
+    // hosted preset and custom host) or whose logins live in accounts.json
+    // read "Saved credentials: (none)" and looked like nothing was stored at
+    // all. Every store the app actually writes is named here, and each block
+    // says which store it is.
+    std::cout << "Anthropic credentials file: " << credentials_path().string() << "\n";
     using namespace xibe::util;
     if (env::get_or_null<env::Var::AnthropicApiKey>()) {
         std::cout << env::name<env::Var::AnthropicApiKey>()
@@ -1277,7 +1287,7 @@ int cmd_status(Io io, const maya::unlocked& cap) {
     }
     auto loaded = load_credentials(io);
     if (!loaded) {
-        std::cout << "Saved credentials: (none)\n";
+        std::cout << "Anthropic: (none)\n";
     } else {
         std::cout << "Saved method: " << persist_tag(*loaded) << "\n";
         if (auto* o = std::get_if<cred::OAuth>(&*loaded)) {
@@ -1303,6 +1313,55 @@ int cmd_status(Io io, const maya::unlocked& cap) {
         if (!keystore::available())
             std::cout << " (set XIBE_USE_KEYSTORE=1 to enable)";
         std::cout << "\n";
+    }
+
+    // ── Account registry (named accounts, one or more per provider) ─────
+    {
+        namespace accounts = auth::accounts;
+        const auto snap = accounts::snapshot(io);
+        std::cout << "\nAccounts file: " << accounts::path() << "\n";
+        if (snap.all.empty()) {
+            std::cout << "Saved accounts: (none)\n";
+        } else {
+            std::cout << "Saved accounts: " << snap.all.size() << "\n";
+            std::vector<std::string> providers;   // first-seen order
+            for (const auto& a : snap.all)
+                if (std::find(providers.begin(), providers.end(), a.provider)
+                    == providers.end())
+                    providers.push_back(a.provider);
+            for (const auto& p : providers) {
+                const auto labels = snap.labels_for(p);
+                const auto active = snap.active_for(p);
+                std::cout << "  " << p << ": ";
+                for (std::size_t i = 0; i < labels.size(); ++i) {
+                    if (i) std::cout << ", ";
+                    std::cout << labels[i];
+                    if (!active.empty() && labels[i] == active)
+                        std::cout << " (active)";
+                }
+                std::cout << "\n";
+            }
+        }
+    }
+
+    // ── Provider API keys (sealed vault: presets AND custom hosts) ──────
+    {
+        namespace keys = auth::keys;
+        const auto saved = keys::load();
+        std::cout << "\nProvider keys file: " << keys::path() << "\n";
+        if (saved.empty()) {
+            std::cout << "Saved provider keys: (none)\n";
+        } else {
+            std::cout << "Saved provider keys: " << saved.size() << "\n";
+            for (const auto& [spec, key] : saved) {
+                std::cout << "  " << spec;
+                // A keyless local host is persisted with an empty value so
+                // the picker keeps its row next session — say so, rather
+                // than listing a blank entry.
+                if (key.empty()) std::cout << "  (no key)";
+                std::cout << "\n";
+            }
+        }
     }
 
     // ── ChatGPT / Codex OAuth (separate store) ──────────────────────────
@@ -1362,6 +1421,15 @@ int cmd_status(Io io, const maya::unlocked& cap) {
         } else {
             std::cout << "GitHub Copilot: (not signed in — `xibe login` → 4)\n";
         }
+    }
+
+    // ── Kimi OAuth (separate store) ─────────────────────────────────────
+    {
+        namespace kimi = provider::kimi;
+        std::cout << "\nKimi file: " << kimi::credentials_path().string() << "\n";
+        std::cout << "Kimi: "
+                  << (kimi::signed_in() ? "signed in" : "(not signed in)")
+                  << "\n";
     }
     return 0;
 }

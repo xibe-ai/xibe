@@ -37,7 +37,7 @@ xibe --sandbox on                   # refuse to run bash without a sandbox
 | `xibe` | Start an interactive thread in the workspace. |
 | `xibe login` | Sign in without the UI. Works over SSH. |
 | `xibe logout` | Delete saved credentials. |
-| `xibe status` | Show which auth source xibe will use. |
+| `xibe status` | Show what is saved and which auth source xibe will use: the Anthropic credential, the account registry, the saved provider keys (presets and custom hosts), and the ChatGPT, Copilot and Kimi sign-ins. |
 | `xibe run [prompt]` | Run one prompt with tools and print only the answer. For scripts and CI. See [below](#xibe-run). |
 | `xibe prompt [--json] [--full]` | Show what one request would carry, without sending it: the system prompt by section, each tool's size and whether it is sent up front or on demand, and the total. No network. See [Tools](/docs/tools#tool-profiles-what-rides-every-request). |
 | `xibe airgap user@host` | Run the agent on a remote host through an SSH SOCKS tunnel. See [Air-gap flags](#air-gap-flags). |

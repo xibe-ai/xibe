@@ -16,6 +16,8 @@
 #include <cstdlib>
 #include <unistd.h>
 #include <filesystem>
+#include <iostream>
+#include <sstream>
 #include <string>
 
 using namespace xibe;
@@ -136,6 +138,38 @@ TEST_CASE("an ambiguous key is NOT guessed at") {
     // Shorter than any prefix: must not read out of bounds.
     CHECK(provider::provider_for_api_key("s").empty());
     CHECK(provider::provider_for_api_key("gsk").empty());
+}
+
+// `xibe status` is the one command a user runs to ask "what is saved?", and
+// it answered from credentials.json alone — the legacy single Anthropic
+// credential. Every key saved through the app lives in the provider-keys
+// vault (hosted presets AND custom hosts), so a workspace with three hosts
+// configured read "Saved credentials: (none)" and looked empty. The command
+// must name the stores it is describing and report the ones that hold the
+// user's secrets.
+TEST_CASE("status: saved provider keys are reported, not '(none)'") {
+    TmpHome home;   // isolated config dir: never the real ~/.xibe
+    const std::string spec = "https://gateway.example.test/api";
+    set_key(spec, "sk-test-123");
+
+    std::ostringstream out;
+    struct Restore {
+        std::streambuf* old;
+        ~Restore() { std::cout.rdbuf(old); }
+    } restore{std::cout.rdbuf(out.rdbuf())};
+    const int rc = auth::cmd_status(::xibe::IoAccess::grant(), agtest::cap());
+    std::cout.rdbuf(restore.old);
+
+    const std::string text = out.str();
+    CHECK(rc == 0);
+    CHECK(text.find("Saved provider keys: (none)") == std::string::npos);
+    CHECK(text.find("Saved provider keys: 1") != std::string::npos);
+    CHECK(text.find(spec) != std::string::npos);
+    // The legacy Anthropic store is still reported — and now says WHICH store
+    // the "(none)" belongs to, so it can't be read as "nothing is saved".
+    CHECK(text.find("Anthropic: (none)") != std::string::npos);
+    // The secret itself never reaches the output.
+    CHECK(text.find("sk-test-123") == std::string::npos);
 }
 
 TEST_CASE("every declared key prefix resolves to the row that declared it") {
