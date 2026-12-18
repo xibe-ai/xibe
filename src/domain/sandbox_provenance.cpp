@@ -14,6 +14,8 @@
 #include <maya/core/target.hpp>
 #include "xibe/domain/sandbox_provenance.hpp"
 #include "xibe/domain/sandbox_config.hpp"   // Config, kAlwaysMasked*, mask_paths
+#include "xibe/util/logx.hpp"              // AGT_LOG — the same Warn the other two guards use
+#include "xibe/util/path_utf8.hpp"          // never path::string(): it throws on Windows
 
 #include <algorithm>
 #include <array>
@@ -392,7 +394,7 @@ void sweep(const std::filesystem::path& dir, int depth_left,
 
     for (const auto& entry : it) {
         std::error_code sec;
-        const auto name = entry.path().filename().string();
+        const auto name = xibe::util::path_utf8(entry.path().filename());
         // A symlink NAMED .env is masked as the link rather than followed:
         // following it would mask wherever it points and leave the link
         // itself readable. The entry's type comes from readdir's d_type.
@@ -403,7 +405,7 @@ void sweep(const std::filesystem::path& dir, int depth_left,
                 sweep(entry.path(), depth_left - 1, out);
             continue;
         }
-        if (is_masked_name(name)) out.push_back(entry.path().string());
+        if (is_masked_name(name)) out.push_back(xibe::util::path_utf8(entry.path()));
     }
 }
 
@@ -451,7 +453,7 @@ std::uint64_t dir_stamp(const std::filesystem::path& dir, int depth_left) {
         std::error_code sec;
         if (entry.is_symlink(sec) || sec) continue;
         if (!entry.is_directory(sec) || sec) continue;
-        const auto name = entry.path().filename().string();
+        const auto name = xibe::util::path_utf8(entry.path().filename());
         if (never_walk(name)) continue;
         mix(dir_stamp(entry.path(), depth_left - 1));
     }
@@ -528,12 +530,12 @@ public:
             for (const auto& e : it) {
                 std::error_code sec;
                 if (e.is_symlink(sec) || sec || !e.is_directory(sec) || sec) continue;
-                if (never_walk(e.path().filename().string())) continue;
+                if (never_walk(xibe::util::path_utf8(e.path().filename()))) continue;
                 stack.emplace_back(e.path(), left - 1);
             }
         }
         if (!ok) return 0;
-        state_.store(WatchState{root.string(), depth, gen});
+        state_.store(WatchState{xibe::util::path_utf8(root), depth, gen});
         return gen;
     }
 
@@ -661,31 +663,44 @@ std::vector<std::string> mask_paths(const Config& cfg, std::string_view workspac
 #endif
         if (!done) {
             mask_tree_walks().update([](const std::uint64_t& n) { return n + 1; });
-            // Arm FIRST, so whatever changes while we walk is already queued.
-            std::uint64_t gen = 0;
+            try {
+                // Arm FIRST, so whatever changes while we walk is already queued.
+                std::uint64_t gen = 0;
 #if MAYA_OS_LINUX
-            gen = try_rearm(std::filesystem::path{workspace}, depth);
+                gen = try_rearm(std::filesystem::path{workspace}, depth);
 #endif
-            // OUTSIDE any lock: stat-ing the tree is the slow part, and
-            // holding a lock across it would serialise every concurrent
-            // spawn behind one filesystem walk.
-            const std::uint64_t stamp =
-                dir_stamp(std::filesystem::path{workspace}, depth);
-            auto cur = cache.load();
-            if (cur->ws == workspace && cur->depth == depth && cur->stamp == stamp) {
-                hits = cur->paths;
-            } else {
-                Cache fresh;
-                sweep(std::filesystem::path{workspace}, depth, fresh.paths);
-                fresh.ws    = std::string{workspace};
-                fresh.depth = depth;
-                fresh.stamp = stamp;
-                hits = fresh.paths;
-                cur = maya::shared<Cache>::make(std::move(fresh));
+                // OUTSIDE any lock: stat-ing the tree is the slow part, and
+                // holding a lock across it would serialise every concurrent
+                // spawn behind one filesystem walk.
+                const std::uint64_t stamp =
+                    dir_stamp(std::filesystem::path{workspace}, depth);
+                auto cur = cache.load();
+                if (cur->ws == workspace && cur->depth == depth && cur->stamp == stamp) {
+                    hits = cur->paths;
+                } else {
+                    Cache fresh;
+                    sweep(std::filesystem::path{workspace}, depth, fresh.paths);
+                    fresh.ws    = std::string{workspace};
+                    fresh.depth = depth;
+                    fresh.stamp = stamp;
+                    hits = fresh.paths;
+                    cur = maya::shared<Cache>::make(std::move(fresh));
+                }
+                Cache next = *cur;
+                next.gen = gen;
+                cache.store(std::move(next));
+            } catch (const std::exception& e) {
+                // A sweep that cannot finish means "nothing found on this call",
+                // never a dead process: this runs on every shell command.
+                // Warn, like the posture and handoff guards: a mask list that
+                // came back short is a hole in the wall and must be visible at
+                // the default log level. The failure is NOT cached — a partial
+                // list under the current stamp would be reused for every later
+                // spawn. Unreachable once every conversion goes through
+                // path_utf8; kept as the mask's last guard.
+                AGT_LOG(Tool, Warn, "sandbox.mask", "mask sweep of {} aborted: {}",
+                        std::string{workspace}, e.what());
             }
-            Cache next = *cur;
-            next.gen = gen;
-            cache.store(std::move(next));
         }
         out.insert(out.end(), std::make_move_iterator(hits.begin()),
                    std::make_move_iterator(hits.end()));
@@ -720,7 +735,7 @@ std::string resolve_user_path(std::string_view path, std::string_view workspace,
             p = std::filesystem::path{std::string{workspace}} / p;
         }
     }
-    std::string s = p.lexically_normal().string();
+    std::string s = xibe::util::path_utf8(p.lexically_normal());
     while (s.size() > 1 && (s.back() == '/' || s.back() == '\\')) s.pop_back();
     return s;
 }

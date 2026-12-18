@@ -23,6 +23,14 @@
 #include <process.h>   // getpid: mingw declares it here (deprecated, but works)
 #include <windows.h>
 
+// windef.h defines `near` and `far` as EMPTY macros (16-bit segmentation
+// leftovers). Every test TU is force-included through this header, so a test
+// helper called `near` compiled fine on MSVC/POSIX and died here with
+// "expected unqualified-id" -- tests/smart_cost_test.cpp:36 was the first.
+// Nothing in the suite wants the old keyword.
+#undef near
+#undef far
+
 #include <cstdlib>
 #include <string>
 

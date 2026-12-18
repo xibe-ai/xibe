@@ -6,6 +6,7 @@
 #include "xibe/tool/util/subprocess.hpp"   // host_git_identity
 #include "xibe/util/home_dir.hpp"   // git_global_stamp
 #include "xibe/util/logx.hpp"   // AGT_LOG — the sealed-policy refusal
+#include "xibe/util/path_utf8.hpp"   // never path::string(): it throws on Windows
 #include "xibe/util/user_root.hpp"   // trust_roots: own config read-only
 #include "xibe/tool/util/sandbox_broker.hpp"   // record: file denials in the blocked feed
 
@@ -481,7 +482,7 @@ void relax_wx_for_jit(claybin_backend::Posture& p, std::string_view cmd) {
         && !persistence::write_atomic(::xibe::IoAccess::grant(), file, body,
                                       {.durability = persistence::Durability::Atomic}))
         return std::nullopt;
-    return file.string();
+    return xibe::util::path_utf8(file);
 }
 
 #if MAYA_OS_LINUX || MAYA_OS_APPLE || MAYA_OS_WINDOWS
@@ -579,7 +580,7 @@ void add_scope_reads(claybin_backend::Posture& p, const sandbox_cfg::Config& cfg
         const handoff::TrustedSnapshot* trusted = nullptr,
         std::string_view workspace = {}) {
     claybin_backend::Posture p;
-    const std::string ws = workspace.empty() ? workspace_root().string() : std::string{workspace};
+    const std::string ws = workspace.empty() ? xibe::util::path_utf8(workspace_root()) : std::string{workspace};
 
     // The user's saved policy, or the shipped default when they have never
     // opened the pane. `configured` is what keeps an upgrade from changing
@@ -761,7 +762,7 @@ void add_scope_reads(claybin_backend::Posture& p, const sandbox_cfg::Config& cfg
         for (const auto& g : cfg.git_pin_dirs ? snap.git_dirs : kNone) {
             if (under_mask(g) || fs::is_symlink(fs::symlink_status(g, plec))) continue;
             p.handoff_anchor.push_back(g);
-            const std::string wt = fs::path{g}.parent_path().string();
+            const std::string wt = xibe::util::path_utf8(fs::path{g}.parent_path());
             // Only a .git's parent is a worktree: a submodule or bare git dir's
             // parent is git state (.git/modules) or ordinary source.
             if (strict && fs::path{g}.filename() == ".git" && wt != p.workspace && !under_mask(wt)
@@ -779,7 +780,8 @@ void add_scope_reads(claybin_backend::Posture& p, const sandbox_cfg::Config& cfg
             std::error_code lec;
             if (fs::is_symlink(fs::symlink_status(e.path, lec))) continue;
             const fs::path parent = fs::path{e.path}.parent_path();
-            if (dirs.contains(parent.string())) continue;
+            const std::string parent_s = xibe::util::path_utf8(parent);
+            if (dirs.contains(parent_s)) continue;
             const auto pname = parent.filename();
             // Any git dir's hooks/: the main .git, a submodule's
             // .git/modules/<name> (one checkout with 7 submodules was paying
@@ -790,8 +792,8 @@ void add_scope_reads(claybin_backend::Posture& p, const sandbox_cfg::Config& cfg
                     || gd.parent_path().filename() == "modules"
                     || fs::exists(gd / "HEAD", lec));
             if (git_hooks && !fs::is_symlink(fs::symlink_status(parent, lec))) {
-                if (dirs.insert(parent.string()).second && !under_mask(parent.string()))
-                    p.handoff_ro.push_back(parent.string());
+                if (dirs.insert(parent_s).second && !under_mask(parent_s))
+                    p.handoff_ro.push_back(parent_s);
                 continue;
             }
             // Same for the login and PATH dirs: one ro bind of the dir, not
@@ -818,9 +820,9 @@ void add_scope_reads(claybin_backend::Posture& p, const sandbox_cfg::Config& cfg
     for (const auto& r : ::xibe::util::trust_roots()) {
         std::error_code ec;
         if (!fs::exists(r, ec)) continue;
-        p.own_config_ro.push_back(r.string());
+        p.own_config_ro.push_back(xibe::util::path_utf8(r));
         if (const auto c = fs::canonical(r, ec); !ec && c != r)
-            p.own_config_ro.push_back(c.string());
+            p.own_config_ro.push_back(xibe::util::path_utf8(c));
     }
 
     // ── network ──────────────────────────────────────────────────────────
@@ -1148,7 +1150,7 @@ void add_scope_reads(claybin_backend::Posture& p, const sandbox_cfg::Config& cfg
         return Subprocess::run(std::move(opts));
     }
 
-    auto profile = build_profile(workspace_root().string());
+    auto profile = build_profile(xibe::util::path_utf8(workspace_root()));
     opts.command = SubprocessOptions::Argv{{
         "sandbox-exec", "-p", std::move(profile),
         "/bin/sh", "-c", std::string{cmd}
@@ -1165,7 +1167,7 @@ void add_scope_reads(claybin_backend::Posture& p, const sandbox_cfg::Config& cfg
         return r;
     }
     SubprocessOptions opts;
-    auto profile = build_profile(workspace_root().string());
+    auto profile = build_profile(xibe::util::path_utf8(workspace_root()));
     std::vector<std::string> argv{"sandbox-exec", "-p", std::move(profile)};
     for (const auto& a : user_argv) argv.push_back(a);
     opts.command = SubprocessOptions::Argv{std::move(argv)};
@@ -1282,7 +1284,19 @@ bool init(Mode requested) {
     // posture once, now: a refusal is a startup fact, stated in the banner,
     // and under On it stops startup with the reason.
     if (found == Backend::Claybin) {
-        const auto rep = claybin_backend::describe(build_claybin_posture());
+        claybin_backend::Report rep;
+        try {
+            rep = claybin_backend::describe(build_claybin_posture());
+        } catch (const std::exception& e) {
+            // A posture that cannot even be BUILT is a refusal, not a crash:
+            // Mode::On fails loud below with this reason, Mode::Auto degrades
+            // to unsandboxed and the banner says so. Before this guard an
+            // exception here reached std::terminate — one file name the ANSI
+            // code page cannot represent was enough.
+            AGT_LOG(Tool, Warn, "sandbox.posture", "posture build failed: {}", e.what());
+            rep.ok = false;
+            rep.detail = std::string{"posture build failed: "} + e.what();
+        }
         g_posture_error.publish(std::make_shared<const std::string>(rep.ok ? "" : rep.detail));
         std::vector<DegradedWall> degraded;
         if (rep.ok)
@@ -1769,7 +1783,7 @@ SubprocessResult run_shell_command(std::string_view cmd,
     // every command would be noise the model learns to skip, which is how an
     // explanation stops working.
     if (r.exit_code != 0 && looks_like_denial(r.output)) {
-        record_denials(r.output, workspace_root().string());
+        record_denials(r.output, xibe::util::path_utf8(workspace_root()));
         r.output += denial_note();
     }
     return r;
@@ -1800,7 +1814,7 @@ SubprocessResult run_argv(const std::vector<std::string>& argv,
     // go through, and a hook that dies on a wall is just as easy to
     // misdiagnose as a bash call.
     if (r.exit_code != 0 && looks_like_denial(r.output)) {
-        record_denials(r.output, workspace_root().string());
+        record_denials(r.output, xibe::util::path_utf8(workspace_root()));
         r.output += denial_note();
     }
     return r;

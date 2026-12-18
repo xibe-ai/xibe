@@ -25,6 +25,7 @@
 #include <atomic>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -35,6 +36,8 @@
 
 #include "xibe/tool/util/handoff_gate.hpp"
 #include "xibe/tool/util/sandbox.hpp"   // Mode::Off, for the "off means off" case
+#include "xibe/util/path_utf8.hpp"
+#include "agtest.hpp"
 
 using namespace xibe;
 namespace hg = tools::util::handoff;
@@ -548,4 +551,38 @@ TEST_CASE("handoff: another agent's server list is a handoff, not ordinary") {
           Kind::HookConfig);
     CHECK(hg::check_with("/work/.xibe/mcp.json", "write", Policy::Allow).allowed);
     CHECK_FALSE(hg::check_with("/work/.xibe/mcp.json", "write", Policy::Refuse).allowed);
+}
+
+TEST_CASE("handoff: a name the ANSI code page cannot represent does not abort the walk") {
+    namespace fs = std::filesystem;
+    agtest::TempDir tmp{"handoffodd"};
+    const auto root = tmp.path();
+    fs::create_directories(root / ".git" / "hooks");
+    { std::ofstream{root / ".git" / "hooks" / "post-commit"} << "#!/bin/sh\n"; }
+    // Two names differing only in a character CP1252 cannot represent: the
+    // walk must keep both, distinct.
+    const fs::path a = root / fs::path{std::u8string{u8"Übera\u0303\u033D\u032A.hpp"}};
+    const fs::path b = root / fs::path{std::u8string{u8"Übera\u0303\u033D\u032B.hpp"}};
+    const fs::path emoji = root / fs::path{std::u8string{u8"notiz-\U0001F600.txt"}};
+    { std::ofstream{a} << "x"; }
+    { std::ofstream{b} << "x"; }
+    { std::ofstream{emoji} << "x"; }
+
+    // Another case in this binary sets Mode::Off; the walk is off then.
+    (void)xibe::tools::util::sandbox::init(xibe::tools::util::sandbox::Mode::Auto);
+
+    hg::TrustedSnapshot snap;
+    CHECK_NOTHROW(snap = hg::snapshot_trusted(root.string()));
+
+    bool found = false;
+    for (const auto& e : snap.entries) found = found || e.path.ends_with("post-commit");
+    CHECK(found);   // the walk finished, it did not stop at the odd names
+
+    // Lossless and distinct: a non-BMP name round-trips (no truncation at the
+    // surrogate) and the two odd names do not collapse onto one string.
+    const std::string pa = xibe::util::path_utf8(a);
+    const std::string pb = xibe::util::path_utf8(b);
+    CHECK(pa.find("\xC3\x9C" "bera") != std::string::npos);
+    CHECK(pa != pb);
+    CHECK(xibe::util::path_utf8(emoji).find("\xF0\x9F\x98\x80") != std::string::npos);
 }

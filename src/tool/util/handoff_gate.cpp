@@ -28,6 +28,7 @@
 #include "xibe/tool/util/sandbox.hpp"
 #include "xibe/util/home_dir.hpp"
 #include "xibe/util/logx.hpp"
+#include "xibe/util/path_utf8.hpp"   // never path::string(): it throws on Windows
 #include "xibe/util/user_root.hpp"
 
 // Declared by hand, not via fs_helpers.hpp, which reaches into mcp: the narrow
@@ -251,13 +252,13 @@ Verdict check_with(std::string_view path, std::string_view tool,
         const fs::path resolved = fs::weakly_canonical(fs::path{path}, ec);
         if (!ec && !resolved.empty() && resolved != fs::path{path}) {
             sandbox_cfg::TrustKind rk{};
-            if (sandbox_cfg::is_host_trusted(resolved.string(), &rk)) {
+            if (sandbox_cfg::is_host_trusted(xibe::util::path_utf8(resolved), &rk)) {
                 trusted = true;
                 kind = rk;
                 AGT_LOG(Tool, Warn, "sandbox.handoff",
                         "path resolves into a trusted location: {} -> {}",
                         logx::body(std::string{path}),
-                        logx::body(resolved.string()));
+                        logx::body(xibe::util::path_utf8(resolved)));
             }
         }
     }
@@ -438,8 +439,8 @@ maya::snapshot<MaskMemo>& mask_memo() {
 
 [[nodiscard]] auto live_mask_roots() {
     const auto cfg = sandbox::config_snapshot();
-    const std::string ws = workspace_root().string();
-    const std::string home = ::xibe::util::home_dir_or_empty().string();
+    const std::string ws = xibe::util::path_utf8(workspace_root());
+    const std::string home = xibe::util::path_utf8(::xibe::util::home_dir_or_empty());
     if (auto m = mask_memo().load();
         m->filled && m->ws == ws && m->home == home && m->deny_in == cfg->deny_paths)
         return m;
@@ -464,7 +465,7 @@ maya::snapshot<MaskMemo>& mask_memo() {
 
 [[nodiscard]] fs::path absolute_in_workspace(const fs::path& p) {
     if (p.is_absolute()) return p.lexically_normal();
-    std::string s = p.string();
+    std::string s = xibe::util::path_utf8(p);
     if (s == "~" || s.starts_with("~/")) {
         const auto home = ::xibe::util::home_dir_or_empty();
         if (!home.empty()) return (fs::path{home} / s.substr(s.size() > 1 ? 2 : 1)).lexically_normal();
@@ -475,7 +476,7 @@ maya::snapshot<MaskMemo>& mask_memo() {
 }  // namespace
 
 bool masked_for_tools(const fs::path& p) {
-    if (sandbox_cfg::is_masked_name(p.filename().string())) return true;
+    if (sandbox_cfg::is_masked_name(xibe::util::path_utf8(p.filename()))) return true;
     return under_mask_root(absolute_in_workspace(p));
 }
 
@@ -485,14 +486,14 @@ Verdict check_masked(const fs::path& raw, std::string_view tool, bool writing) {
     std::error_code ec;
     const fs::path canon = fs::weakly_canonical(p, ec);
     const bool under = under_mask_root(p) || (!ec && under_mask_root(canon));
-    bool named = sandbox_cfg::is_masked_name(p.filename().string())
-                 || (!ec && sandbox_cfg::is_masked_name(canon.filename().string()));
+    bool named = sandbox_cfg::is_masked_name(xibe::util::path_utf8(p.filename()))
+                 || (!ec && sandbox_cfg::is_masked_name(xibe::util::path_utf8(canon.filename())));
     // A NEW credential file is the user's to create ("add FOO to .env"), as
     // it is from a command: only an existing one holds a secret to protect.
     if (writing && named && !fs::exists(fs::symlink_status(p, ec))) named = false;
     if (!under && !named) return v;
     v.allowed = false;
-    v.reason = std::string{tool} + " refused: '" + raw.string() + "' is masked "
+    v.reason = std::string{tool} + " refused: '" + xibe::util::path_utf8(raw) + "' is masked "
                + (named ? "(a credential file: .env, keys, tokens)"
                         : "(Settings \xe2\x80\xba Sandbox \xe2\x80\xba Masked, or a credential "
                           "path under your home)")
@@ -577,7 +578,7 @@ constexpr std::string_view kGitWatchFiles[] = {"config", "config.worktree", "com
     }
     if (next == p.end()) return false;                    // the git dir itself
     if (*next == "modules") return false;                // leads to submodule git dirs
-    const std::string seg = next->string();
+    const std::string seg = xibe::util::path_utf8(*next);
     if (std::next(next) == p.end() && !is_dir)                  // a file in it
         return std::ranges::find(kGitWatchFiles, seg) == std::ranges::end(kGitWatchFiles);
     // info/attributes selects the filter and diff drivers git runs. The rest
@@ -602,7 +603,7 @@ constexpr std::string_view kXibeData[] = {"threads", "logs", "cache", "state", "
 [[nodiscard]] bool xibe_noise(const fs::path& dir) {
     if (const auto parent = dir.parent_path().filename();
         parent != ".xibe" && parent != ".agentty") return false;
-    const std::string name = dir.filename().string();
+    const std::string name = xibe::util::path_utf8(dir.filename());
     return std::ranges::find(kXibeData, name) != std::ranges::end(kXibeData);
 }
 
@@ -712,7 +713,7 @@ ListingPtr list_dir(ListingWalk& walk, const fs::path& dir) {
     std::error_code ec;
     const auto mtime = fs::last_write_time(dir, ec);
     if (ec) return std::nullopt;
-    std::string key = dir.string();
+    std::string key = xibe::util::path_utf8(dir);
     ListingPtr hit;
     if (auto it = walk.seen->find(key); it != walk.seen->end()) hit = it->second;
     if (hit && (*hit)->mtime == mtime) return hit;
@@ -732,14 +733,14 @@ ListingPtr list_dir(ListingWalk& walk, const fs::path& dir) {
             const fs::path& p = e.path();
             if (p.filename() == "objects") objects = true;
             if (p.filename() == "refs") refs = true;
-            l->dirs.push_back({p.filename().string(), e.is_symlink(tec),
+            l->dirs.push_back({xibe::util::path_utf8(p.filename()), e.is_symlink(tec),
                                git_noise(p, true) || xibe_noise(p),
-                               is_trusted_dir(p.string())});
+                               is_trusted_dir(xibe::util::path_utf8(p))});
         } else {
             const fs::path& p = e.path();
             if (p.filename() == "CMakeCache.txt") l->has_cmake_cache = true;
             if (p.filename() == "HEAD" && e.is_regular_file(tec)) head = true;
-            std::string ps = p.string();
+            std::string ps = xibe::util::path_utf8(p);
             sandbox_cfg::TrustKind kind{};
             if (sandbox_cfg::is_host_trusted(ps, &kind) && !git_noise(p))
                 l->trusted.push_back({std::move(ps), kind});
@@ -943,7 +944,7 @@ maya::snapshot<ParsedConfigCache>& parsed_config_cache() {
     const auto size = fs::file_size(config, sec);
     const auto mtime = fs::last_write_time(config, tec);
     if (sec || tec) return parse_git_config(config);
-    std::string key = config.string();
+    std::string key = xibe::util::path_utf8(config);
     {
         auto cur = parsed_config_cache().load();
         if (auto it = cur->find(key); it != cur->end()
@@ -968,7 +969,7 @@ maya::snapshot<ParsedConfigCache>& parsed_config_cache() {
 [[nodiscard]] std::optional<fs::path> resolve_config_path(const fs::path& from,
                                                           const fs::path& v) {
     fs::path p = v;
-    const std::string s = v.string();
+    const std::string s = xibe::util::path_utf8(v);
     if (s.starts_with("~/"))
         if (const char* h = std::getenv("HOME"); h && *h) p = fs::path{h} / s.substr(2);
     std::error_code ec;
@@ -1089,7 +1090,7 @@ std::optional<sandbox_cfg::TrustKind> git_config_target_kind(const fs::path& pat
              !ec && it != fs::directory_iterator{} && entries <= kMaxPinnedDirFiles;
              it.increment(ec))
             ++entries;
-        if (entries <= kMaxPinnedDirFiles || is_git_hook_name(target.filename().string()))
+        if (entries <= kMaxPinnedDirFiles || is_git_hook_name(xibe::util::path_utf8(target.filename())))
             return K::GitHook;
     }
     return std::nullopt;
@@ -1155,7 +1156,7 @@ void submodule_git_dirs(const fs::path& git_dir, std::vector<std::string>& out, 
         std::error_code e1, e2;
         if (!it->is_directory(e1) || it->is_symlink(e2)) continue;
         const fs::path m = it->path();
-        if (fs::is_regular_file(m / "HEAD", e1)) out.push_back(m.string());
+        if (fs::is_regular_file(m / "HEAD", e1)) out.push_back(xibe::util::path_utf8(m));
         submodule_git_dirs(m, out, depth + 1);
     }
 }
@@ -1169,7 +1170,7 @@ void submodule_git_dirs(const fs::path& git_dir, std::vector<std::string>& out, 
     std::vector<std::string> out;
     for (const auto& h : shallow_scan(walk, root))
         if ((h.bare || h.path.filename() == ".git") && !h.link) {
-            out.push_back(h.path.string());
+            out.push_back(xibe::util::path_utf8(h.path));
             submodule_git_dirs(h.path, out);
         }
     std::ranges::sort(out);
@@ -1178,19 +1179,20 @@ void submodule_git_dirs(const fs::path& git_dir, std::vector<std::string>& out, 
 
 }  // namespace
 
-TrustedSnapshot snapshot_trusted(std::string_view root) {
-    TrustedSnapshot snap;
-    if (root.empty()) return snap;
+namespace {
+
+void snapshot_trusted_impl(std::string_view root, TrustedSnapshot& snap) {
+    if (root.empty()) return;
     snap.root = std::string{root};
     ListingWalk walk;
 
     // Runs under every policy: Allow still reports each shell write to the
     // feed, it only stops nothing. --sandbox off turns the whole gate off.
-    if (sandbox::requested_mode() == sandbox::Mode::Off) return snap;
+    if (sandbox::requested_mode() == sandbox::Mode::Off) return;
 
     std::error_code ec;
     fs::path base{root};
-    if (!fs::is_directory(base, ec)) return snap;
+    if (!fs::is_directory(base, ec)) return;
 
     std::size_t seen = 0;
     bool truncated = false;
@@ -1203,7 +1205,7 @@ TrustedSnapshot snapshot_trusted(std::string_view root) {
     // .git/hooks/post-commit` creating a brand-new hook was invisible, which
     // is the more dangerous half -- a fresh hook is the classic escape, and an
     // empty repo has no hooks to modify. Verified live before fixing.
-    snap.roots.push_back(base.string());
+    snap.roots.push_back(xibe::util::path_utf8(base));
 
     // Record one trusted file. Shared by the priority pass below and the
     // general walk, so the two cannot disagree about what an entry holds.
@@ -1285,7 +1287,7 @@ TrustedSnapshot snapshot_trusted(std::string_view root) {
         }
         for (auto& h : shallow_scan(walk, base)) {
             if ((h.bare || h.path.filename() == ".git") && !h.link) {
-                snap.git_dirs.push_back(h.path.string());
+                snap.git_dirs.push_back(xibe::util::path_utf8(h.path));
                 submodule_git_dirs(h.path, snap.git_dirs);
             }
             if (h.bare) bare_dirs.push_back(h.path);
@@ -1299,25 +1301,25 @@ TrustedSnapshot snapshot_trusted(std::string_view root) {
             const fs::path hooks = fs::path{g} / "hooks";
             if (std::error_code hec; fs::is_directory(hooks, hec)
                 && !fs::is_symlink(fs::symlink_status(hooks, hec)))
-                snap.pinned_dirs.push_back(hooks.string());
+                snap.pinned_dirs.push_back(xibe::util::path_utf8(hooks));
         }
         // A bare repo's config and hooks match no shape rule (its dir is not
         // .git), so record them by position: they are what git runs there.
         for (const auto& b : bare_dirs) {
             for (const char* f : {"config", "config.worktree"})
                 if (std::error_code bec; fs::is_regular_file(b / f, bec))
-                    record((b / f).string(), sandbox_cfg::TrustKind::GitConfig);
+                    record(xibe::util::path_utf8(b / f), sandbox_cfg::TrustKind::GitConfig);
             const fs::path hooks = b / "hooks";
             std::error_code hec;
             if (!fs::is_directory(hooks, hec) || fs::is_symlink(fs::symlink_status(hooks, hec)))
                 continue;
-            snap.roots.push_back(hooks.string());
-            snap.pinned_dirs.push_back(hooks.string());
+            snap.roots.push_back(xibe::util::path_utf8(hooks));
+            snap.pinned_dirs.push_back(xibe::util::path_utf8(hooks));
             for (fs::directory_iterator it{hooks, fs::directory_options::skip_permission_denied, hec};
                  !hec && it != fs::directory_iterator{}; it.increment(hec))
                 if (std::error_code fec; it->is_regular_file(fec)
                     && it->path().extension() != ".sample")
-                    record(it->path().string(), sandbox_cfg::TrustKind::GitHook);
+                    record(xibe::util::path_utf8(it->path()), sandbox_cfg::TrustKind::GitHook);
         }
         // Uncapped. Pruning .git/objects and friends is what keeps it cheap.
         for (const auto& t : targets) {
@@ -1332,7 +1334,7 @@ TrustedSnapshot snapshot_trusted(std::string_view root) {
                 for (const auto& s : l->dirs) {
                     if (s.noise) continue;
                     fs::path p = d / s.name;
-                    if (s.root) snap.roots.push_back(p.string());
+                    if (s.root) snap.roots.push_back(xibe::util::path_utf8(p));
                     if (!s.link) st.push_back(std::move(p));
                 }
             }
@@ -1342,8 +1344,8 @@ TrustedSnapshot snapshot_trusted(std::string_view root) {
                     "priority pass covered {} trusted dir(s), {} entry(s)",
                     targets.size(), snap.entries.size());
         for (const auto& t : targets) {
-            walked.insert(t.string());
-            snap.roots.push_back(t.string());   // a new file directly inside
+            walked.insert(xibe::util::path_utf8(t));
+            snap.roots.push_back(xibe::util::path_utf8(t));   // a new file directly inside
         }
     }
     const std::size_t priority_count = snap.entries.size();
@@ -1364,7 +1366,7 @@ TrustedSnapshot snapshot_trusted(std::string_view root) {
         for (const auto& s : l->dirs) {
             if (skip_name(s.name) || s.noise) continue;
             fs::path p = dir / s.name;
-            std::string ps = p.string();
+            std::string ps = xibe::util::path_utf8(p);
             if (walked.contains(ps)) continue;
             // A trusted-shaped dir (.git/hooks, .vscode) is where a NEW
             // trusted file would appear, so review() re-lists it.
@@ -1411,17 +1413,17 @@ TrustedSnapshot snapshot_trusted(std::string_view root) {
             const ResolvedTargets t = resolve_git_targets(file, git_dir);
             for (const auto& inc : t.includes)
                 if (auto p = in_workspace(inc, /*allow_git=*/true))
-                    record(p->string(), sandbox_cfg::TrustKind::GitConfig);
+                    record(xibe::util::path_utf8(*p), sandbox_cfg::TrustKind::GitConfig);
             for (const auto& f : t.files) {
                 std::error_code fec;
                 if (auto p = in_workspace(f, false); p && fs::is_regular_file(*p, fec))
-                    record(p->string(), sandbox_cfg::TrustKind::GitConfig);
+                    record(xibe::util::path_utf8(*p), sandbox_cfg::TrustKind::GitConfig);
             }
             for (const auto& d : t.dirs) {
                 std::error_code dec;
                 const auto p = in_workspace(d, false);
                 if (!p || !fs::is_directory(*p, dec)) continue;
-                if (std::ranges::find(snap.pinned_dirs, p->string()) != snap.pinned_dirs.end())
+                if (std::ranges::find(snap.pinned_dirs, xibe::util::path_utf8(*p)) != snap.pinned_dirs.end())
                     continue;
                 // Count first: a hooksPath at a big source dir (src) must not
                 // make it read-only. Then only the names git runs are pinned.
@@ -1434,11 +1436,11 @@ TrustedSnapshot snapshot_trusted(std::string_view root) {
                     if (it->is_regular_file(tec) && !tec) files.push_back(it->path());
                 }
                 const bool whole = entries <= kMaxPinnedDirFiles;
-                if (whole) snap.pinned_dirs.push_back(p->string());
+                if (whole) snap.pinned_dirs.push_back(xibe::util::path_utf8(*p));
                 else large_dir = true;
                 for (const auto& f : files)
-                    if (whole || is_git_hook_name(f.filename().string()))
-                        record(f.string(), sandbox_cfg::TrustKind::GitHook);
+                    if (whole || is_git_hook_name(xibe::util::path_utf8(f.filename())))
+                        record(xibe::util::path_utf8(f), sandbox_cfg::TrustKind::GitHook);
             }
         }
         last_large_hook_dir().store(large_dir);
@@ -1457,6 +1459,23 @@ TrustedSnapshot snapshot_trusted(std::string_view root) {
 
     AGT_LOG(General, Debug, "handoff", "snapshot {} trusted path(s) under {}",
             snap.entries.size(), std::string{root});
+}
+
+}  // namespace
+
+TrustedSnapshot snapshot_trusted(std::string_view root) {
+    TrustedSnapshot snap;
+    try {
+        snapshot_trusted_impl(root, snap);
+    } catch (const std::exception& e) {
+        // Unreachable once every conversion in the walk goes through
+        // path_utf8 — kept because this runs on every shell call, and an
+        // exception escaping it took the whole process down at startup. What
+        // was walked so far is still returned: an empty snapshot would report
+        // nothing for the handoff a command is about to make.
+        AGT_LOG(General, Warn, "handoff",
+                "trusted snapshot of {} aborted: {}", std::string{root}, e.what());
+    }
     return snap;
 }
 
@@ -1474,7 +1493,7 @@ namespace {
     for (fs::directory_iterator it{git_dir / "hooks", ec}; !ec && it != fs::directory_iterator{};
          it.increment(ec)) {
         std::error_code tec;
-        if (it->is_regular_file(tec) && !it->path().filename().string().ends_with(".sample"))
+        if (it->is_regular_file(tec) && !xibe::util::path_utf8(it->path().filename()).ends_with(".sample"))
             return true;
     }
     return false;
@@ -1498,7 +1517,7 @@ GitUndo undo_git_files(std::vector<std::string> paths) {
         const fs::path real = ec ? fs::path{} : fs::canonical(p, ec);
         if (ec || st.type() != fs::file_type::regular
             || real.filename() != fs::path{p}.filename()
-            || !in_git_dir(real.string())
+            || !in_git_dir(xibe::util::path_utf8(real))
             || !fs::remove(real, ec) || ec)
             u.failed.push_back(std::move(p));
         else
@@ -1638,7 +1657,7 @@ std::size_t review_impl(const TrustedSnapshot& before, std::string_view tool,
             std::error_code fec;
             if (!dit->is_regular_file(fec) || fec) continue;
             if (dit->path().extension() == ".sample") continue;   // git never runs one
-            const std::string p = dit->path().string();
+            const std::string p = xibe::util::path_utf8(dit->path());
             if (std::ranges::binary_search(known, p)) continue;
             sandbox_cfg::TrustHandoff h;
             h.kind = sandbox_cfg::TrustKind::GitHook;
@@ -1662,9 +1681,9 @@ std::size_t review_impl(const TrustedSnapshot& before, std::string_view tool,
         for (; dit != fs::directory_iterator{}; ) {
             std::error_code fec;
             if (dit->is_regular_file(fec) && !fec) {
-                const std::string p = dit->path().string();
+                const std::string p = xibe::util::path_utf8(dit->path());
                 const bool pinned = std::ranges::find(before.pinned_dirs,
-                    dit->path().parent_path().string()) != before.pinned_dirs.end();
+                    xibe::util::path_utf8(dit->path().parent_path())) != before.pinned_dirs.end();
                 if (!pinned && !std::ranges::binary_search(known, p)) {
                     sandbox_cfg::TrustKind kind{};
                     if (sandbox_cfg::is_host_trusted(p, &kind) && !git_noise(dit->path())) {

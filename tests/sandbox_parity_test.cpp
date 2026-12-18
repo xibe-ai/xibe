@@ -13,6 +13,7 @@
 #include "xibe/tool/util/sandbox_broker.hpp"   // blocked_feed: file denials
 #include "xibe/domain/sandbox_config.hpp"   // Config's default backend
 #include "xibe/prefill/gather.hpp"           // default_system_prompt — the sandbox stanza
+#include "xibe/util/path_utf8.hpp"           // a name CP1252 cannot represent
 
 // Linux-only, like claybin's apply step. The userns case below compiles a
 // plan for a DESCRIBED host, which is portable, but the policy types it needs
@@ -31,6 +32,7 @@
 #include <fstream>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace ag = xibe::tools::util::sandbox;
 namespace sandbox_cfg = xibe::sandbox_cfg;
@@ -642,6 +644,46 @@ TEST_CASE("sandbox masks: a suffix rule needs its marker to be a suffix") {
     CHECK(has("key.pem"));
     CHECK_FALSE(has("prod.env"));
     CHECK_FALSE(has("scoped.npmrc"));
+}
+
+TEST_CASE("sandbox masks: a name the ANSI code page cannot represent does not abort the sweep") {
+    // path::string() converts through CP1252 on Windows and THROWS on a
+    // character it cannot represent. One such file name anywhere within
+    // mask_scan_depth of the workspace root took xibe down at startup, inside
+    // this sweep, before the first frame.
+    namespace fs = std::filesystem;
+    agtest::TempDir tmp{"maskodd"};
+    const auto root = tmp.path();
+    // The odd name is a DIRECTORY, with a .env inside it: the sweep must
+    // descend into it, not skip it as unreadable.
+    const fs::path odd_dir = root / "services" /
+        fs::path{std::u8string{u8"Übera\u0303\u033D\u032A"}};
+    fs::create_directories(odd_dir);
+    auto touch = [](const fs::path& p) { std::ofstream{p} << "x"; };
+    touch(odd_dir / ".env");
+    touch(root / "services" / ".env");
+
+    sandbox_cfg::Config cfg;
+    cfg.mask_scan_depth = 3;
+    std::vector<std::string> masked;
+    CHECK_NOTHROW(masked = sandbox_cfg::mask_paths(cfg, root.string(), {}));
+
+    auto has = [&](std::string_view leaf) {
+        return std::any_of(masked.begin(), masked.end(), [&](const auto& m) {
+            return std::string_view{m}.ends_with(leaf);
+        });
+    };
+    CHECK(has(".env"));
+    // Lossless: "Ü" is U+00DC, 0xC3 0x9C in UTF-8, and it is still there.
+    CHECK(std::any_of(masked.begin(), masked.end(), [&](const auto& m) {
+        return m.find("\xC3\x9C" "bera") != std::string::npos;
+    }));
+
+    // The root itself is converted too: a workspace whose own path carries a
+    // character CP1252 cannot represent must survive.
+    std::string odd_root_utf8;
+    CHECK_NOTHROW(odd_root_utf8 = xibe::util::path_utf8(odd_dir));
+    CHECK(odd_root_utf8.find("\xC3\x9C" "bera") != std::string::npos);
 }
 
 #if MAYA_OS_LINUX
