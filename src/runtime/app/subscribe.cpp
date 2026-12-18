@@ -563,8 +563,9 @@ std::optional<Msg> on_fork_picker(const KeyEvent& ev) {
 }
 
 // The model picker: full grammar + typed filter + effort cycling. ^P
-// cross-hops to providers, ^F favourites, ^R toggles reasoning display,
-// ^L force-refreshes every catalog. There is exactly one model surface.
+// cross-hops to providers, ^F favourites, ^E forces the highlighted model's
+// reasoning on/off, ^L force-refreshes every catalog. There is exactly one
+// model surface.
 std::optional<Msg> on_fused_picker(const KeyEvent& ev) {
     nav::NavSpec s;
     s.close     = [] { return Msg{CloseModels{}}; };
@@ -602,6 +603,14 @@ std::optional<Msg> on_fused_picker(const KeyEvent& ev) {
             switch (v->c) {
                 case U'p': return Msg{OpenProviders{}};   // cross-hop
                 case U'f': return Msg{ModelsToggleFavorite{}};
+                // ^E — the per-model reasoning OVERRIDE (auto -> on -> off).
+                // The one way to reach an effort ladder on a model whose
+                // capabilities xibe cannot place: a private gateway serving
+                // an id no catalog has heard of has no ladder, so the footer
+                // has nothing to draw and ←/→ has nothing to walk. The
+                // reducer arm existed and was unit-tested, but no key ever
+                // produced the Msg, so the chord was unreachable.
+                case U'e': return Msg{ModelsToggleReasoning{}};
                 // ^W (cycle the context-window override) is deliberately NOT
                 // here, for the same reason as ^R below: it is a per-model
                 // SETTING you configure once, not a navigation action you

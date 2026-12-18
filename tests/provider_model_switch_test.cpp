@@ -298,6 +298,52 @@ TEST_CASE("model picker ^E toggles reasoning override + feedback") {
     xibe::clear_reasoning_overrides();   // keep global state clean
 }
 
+// The reducer arm for ^E existed and was tested, but NO KEY produced it: the
+// fused picker's chord table carried ^P/^F/^L/^/ and no ^E, so forcing
+// reasoning on for a model inference cannot place (a private gateway serving
+// an id no catalog has heard of) was unreachable from the UI -- and with no
+// effort ladder there is no footer row to point at it either. Pressed through
+// the real key path now, both encodings of ^E.
+TEST_CASE("model picker: ^E reaches the reasoning override through the key path") {
+    install_stub_deps();
+    g_settings = store::Settings{};
+    xibe::clear_reasoning_overrides();
+
+    g_settings.provider_keys["mistral"] = "sk-test";
+    provider::select(::xibe::IoAccess::grant(), provider::parse_selection("mistral"));
+    Model m0 = seeded_model();
+    m0.d.available_models = { mi("codestral-latest", "mistral") };
+    m0.d.model_id = ModelId{"codestral-latest"};
+    auto [m, _open] = app::update(std::move(m0), Msg{OpenModels{}});
+    apply_fx(_open);
+    REQUIRE(!m.d.fused_rows.empty());
+    REQUIRE(!xibe::resolved_caps("codestral-latest", "mistral").supports_effort());
+
+    // Raw 0x05 (what a terminal sends) with no modifier flag.
+    maya::KeyEvent raw{maya::CharKey{static_cast<char32_t>(0x05)}, {}, {}};
+    auto routed = app::on_key(m, raw);
+    REQUIRE(routed.has_value());
+    REQUIRE(std::holds_alternative<xibe::msg::ModelsMsg>(*routed));
+    CHECK(std::holds_alternative<ModelsToggleReasoning>(
+        std::get<xibe::msg::ModelsMsg>(*routed)));
+    auto [m1, c1] = app::update(std::move(m), std::move(*routed));
+    apply_fx(c1);
+    CHECK(xibe::reasoning_override_for("codestral-latest", "mistral") == 1);
+    CHECK(xibe::resolved_caps("codestral-latest", "mistral").supports_effort());
+    CHECK(!m1.s.status.empty());
+
+    // 'e' with the ctrl flag: the other encoding, and it must toggle again.
+    maya::KeyEvent ctrl_e{maya::CharKey{U'e'}, {}, {}};
+    ctrl_e.mods.ctrl = true;
+    auto routed2 = app::on_key(m1, ctrl_e);
+    REQUIRE(routed2.has_value());
+    auto [m2, c2] = app::update(std::move(m1), std::move(*routed2));
+    apply_fx(c2);
+    CHECK(xibe::reasoning_override_for("codestral-latest", "mistral") == 0);
+
+    xibe::clear_reasoning_overrides();
+}
+
 // ^E on a FAMILY-GATED model (Claude) is a no-op for the override but still
 // gives feedback (a hint), and never writes an override.
 TEST_CASE("model picker ^E on family-gated model is a hinted no-op") {
