@@ -430,7 +430,13 @@ void build_queued_previews(const Model& m,
         // Only on the first, and only while a turn is actually running --
         // idle, there is no "this turn" to end and the claim would be a lie
         // (the queue drains on the next submit instead).
-        if (qi == 0 && shown_active(m))
+        //
+        // A steered item (#166) makes a different promise, and makes it on
+        // every row it applies to: these are the rows the user just acted
+        // on, and each one should say the press landed.
+        if (queued[qi].steer && shown_active(m) && !viewing_agent(m))
+            meta = "steering " + std::string{ui::mark::dot} + " read before the next step";
+        else if (qi == 0 && shown_active(m))
             meta += " \xc2\xb7 sends when this turn ends";
         if (peek == static_cast<int>(qi))
             meta = std::string{ui::mark::edit} + " editing " + ui::mark::dash + " " + meta;   // ✎

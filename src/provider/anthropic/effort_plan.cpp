@@ -6,11 +6,12 @@ namespace xibe::provider::anthropic {
 
 namespace {
 
-// The newest prompt the user typed: this request answers it, so its effort
-// is the one being sent now, whatever its stamp says.
+// The newest prompt that opened a turn: this request answers it, so its
+// effort is the one being sent now, whatever its stamp says. A steer (#166)
+// is part of the turn it went into and carries no effort of its own.
 std::size_t newest_typed(const std::vector<Message>& msgs) {
     for (std::size_t i = msgs.size(); i-- > 0;)
-        if (msgs[i].typed_by_user()) return i;
+        if (msgs[i].opens_turn()) return i;
     return msgs.size();
 }
 
@@ -35,7 +36,7 @@ EffortPlan plan_effort(const std::vector<Message>& msgs, std::string_view curren
     // grows: the first request set it, and every later one repeats it.
     bool have_top = false;
     for (std::size_t i = 0; i < msgs.size() && !have_top; ++i)
-        if (msgs[i].typed_by_user())
+        if (msgs[i].opens_turn())
             if (const auto e = effort_of(msgs, i, newest, current)) {
                 p.top = level(*e);
                 have_top = true;
@@ -44,7 +45,7 @@ EffortPlan plan_effort(const std::vector<Message>& msgs, std::string_view curren
 
     std::string running = p.top;
     for (std::size_t i = 0; i < msgs.size(); ++i) {
-        if (!msgs[i].typed_by_user()) continue;
+        if (!msgs[i].opens_turn()) continue;
         const auto e = effort_of(msgs, i, newest, current);
         if (!e) continue;
         std::string v = level(*e);
@@ -59,7 +60,7 @@ EffortPlan plan_effort(const std::vector<Message>& msgs, std::string_view curren
 bool any_effort(const std::vector<Message>& msgs, std::string_view current) {
     if (!current.empty()) return true;
     for (const auto& m : msgs)
-        if (m.typed_by_user() && m.turn_effort && !m.turn_effort->empty()) return true;
+        if (m.opens_turn() && m.turn_effort && !m.turn_effort->empty()) return true;
     return false;
 }
 

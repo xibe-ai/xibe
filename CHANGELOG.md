@@ -4,6 +4,18 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
 
 ## [Unreleased]
 
+### Added
+- **Steer a running turn with [[Alt+Enter]].** Messages typed while the
+  agent works used to wait for the whole turn to end. Press [[Alt+Enter]]
+  on an empty composer and they go in at the turn's next step instead:
+  the tool that's running finishes, and the model reads you alongside
+  its result before deciding what to do next. Nothing is interrupted or
+  thrown away. The queued rows switch to `steering · read before the
+  next step`, the message is tagged `steered mid-turn` in the transcript,
+  and Smart Mode keeps the turn on the model it started with. A plain
+  [[Enter]] still queues for the end of the turn, and with text in the
+  box [[Alt+Enter]] is still a newline. (#166)
+
 ## [0.9.82] - 2026-12-20
 
 ### Added

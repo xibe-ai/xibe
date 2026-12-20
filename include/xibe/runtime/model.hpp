@@ -65,6 +65,9 @@ struct ComposerState {
     struct QueuedMessage {
         std::string             text;
         std::vector<Attachment> attachments;
+        // Steered (#166): goes in at the running turn's next step rather
+        // than when it ends. Set by ComposerSteer, taken by deliver_steers.
+        bool                    steer = false;
     };
 
     std::string text;

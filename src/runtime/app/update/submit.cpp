@@ -41,6 +41,105 @@ namespace pn = xibe::ui::panel;
 
 namespace xibe::app::detail {
 
+Message user_message_from(const Model& m, ComposerState::QueuedMessage drained) {
+    Message user;
+    user.role = Role::User;
+    // Image attachments must reach the wire as Anthropic image content
+    // blocks (NOT as the "[image: ...]" prose marker); their bytes get
+    // lifted onto user.images here. We KEEP the Attachment entry — just
+    // with `body` moved out — so placeholder indices in `user.text` stay
+    // valid (a paste followed by an @file by an image would have
+    // placeholders 0, 1, 2; renumbering after erase would desynchronise the
+    // text with the vector). The wire expander emits a textual marker for
+    // kind==Image; the renderer surfaces the same chip caption it would for
+    // any other kind.
+    for (auto& att : drained.attachments) {
+        if (att.kind == Attachment::Kind::Image) {
+            ImageContent img;
+            img.media_type = att.media_type;     // copy: path/type stays on Attachment
+            img.set_bytes(att.body.bytes());
+            // Trace the hand-off. An image that is captured correctly but
+            // never reaches the wire looks IDENTICAL to one that was never
+            // captured — the prose marker goes out either way, so the model
+            // is told "there is an image here" and shown nothing. Logging
+            // the size here, and the reason at the wire gate, makes the two
+            // distinguishable from the log instead of by bisecting code.
+            const auto dims = ::xibe::util::image_dimensions(img.bytes());
+            AGT_LOG(Ui, Info, "submit.image_lift",
+                    "media_type={} bytes={} dims={}x{} within_limits={}",
+                    img.media_type, img.bytes().size(), dims.w, dims.h,
+                    ::xibe::util::image_within_wire_limits(img.bytes()) ? 1 : 0);
+            user.images.push_back(std::move(img));
+        }
+    }
+    user.text        = std::move(drained.text);
+    user.attachments = std::move(drained.attachments);
+
+    // ── User-explicit skill activation (spec: slash-command syntax) ──
+    // `/skill-name [rest of prompt]` — the harness intercepts the token,
+    // splices the skill's full activation payload into the message, and
+    // marks it active (so a later model-driven `skill` call dedups).
+    // The model receives the instructions without having to take an
+    // activation action itself. Only the FIRST token is considered, and
+    // only when it exactly matches a discovered skill — `/compact` and
+    // friends fall through to their existing handlers untouched.
+    if (!user.text.empty() && user.text.front() == '/') {
+        auto sp  = user.text.find_first_of(" \t\n");
+        auto tok = user.text.substr(1, sp == std::string::npos
+                                           ? std::string::npos : sp - 1);
+        const auto* sk = m.ui.library.skill(tok);
+        if (sk) {
+            std::string rest = sp == std::string::npos
+                ? std::string{}
+                : std::string{user.text.substr(sp + 1)};
+            std::string expanded;
+            // "Already active" is derived from what the model can see, not
+            // from a session set: after /compact the old body is summarised
+            // away and the skill must be loaded again, which a stored set
+            // got wrong (tools/skills.hpp, "derived from the transcript").
+            if (!tools::skills::is_active_in(sk->name,
+                                             ::xibe::visible_text(m.d.current))) {
+                expanded  = tools::skills::activation_payload(*sk, m.ui.library.skill_approvals);
+                expanded += "\n\nFollow the skill instructions above";
+                expanded += rest.empty() ? "." : " for this task: " + rest;
+            } else {
+                // Already active this session — don't re-inject the body.
+                expanded = "Apply the already-loaded '" + sk->name
+                         + "' skill" + (rest.empty() ? "." : ": " + rest);
+            }
+            user.text = std::move(expanded);
+        }
+    }
+    return user;
+}
+
+bool deliver_steers(Model& m) {
+    auto& q = m.ui.composer.queued;
+    if (std::ranges::none_of(q, &ComposerState::QueuedMessage::steer)) return false;
+    // In queue order, each its own message: a steer is the user talking,
+    // and two things said are two messages. Unsteered items keep their
+    // place and still wait for the turn to end.
+    std::vector<ComposerState::QueuedMessage> keep;
+    std::size_t sent = 0;
+    for (auto& item : q) {
+        if (!item.steer) { keep.push_back(std::move(item)); continue; }
+        Message user = user_message_from(m, std::move(item));
+        user.steered = true;
+        m.d.current.messages.push_back(std::move(user));
+        ++sent;
+    }
+    q = std::move(keep);
+    // A peek indexes the queue that just shrank. The edit in the box is the
+    // user's to keep, so drop only the index: Enter queues it as new.
+    if (m.ui.composer.queue_peek_index()) {
+        m.ui.composer.browsing = ComposerState::Live{};
+        m.ui.composer.draft_save.reset();
+        m.ui.composer.draft_save_attachments.clear();
+    }
+    AGT_LOG(Ui, Info, "composer.steer", "delivered={} still_queued={}", sent, q.size());
+    return true;
+}
+
 bool wants_proactive_retrieval(std::string_view message) {
     // Words: ASCII alphanumeric runs, and runs of other letters (UTF-8 bytes
     // >= 0x80). A CJK ideograph or kana counts as a word by itself, since
@@ -427,85 +526,9 @@ Cmd submit_message(Model& m) {
     // happens without blocking anything they're trying to do. The
     // /compact slash command also stays available for manual control.
 
-    Message user;
-    user.role = Role::User;
-    // Drain composer → chip-form text + attachments. Image
-    // attachments must reach the wire as Anthropic image content
-    // blocks (NOT as the "[image: ...]" prose marker); we lift
-    // their bytes onto user.images here and DROP them from
-    // attachments so the on-Message attachments vector only
-    // contains the kinds the wire expander handles textually
-    // (Paste / FileRef / Symbol). The chip placeholder for the
-    // image stays in user.text — the renderer treats a placeholder
-    // pointing past attachments[] as an Image chip and consults
-    // user.images[] for the caption.
-    auto drained = drain_composer(m);
-    // Image attachments: their bytes get lifted to `user.images` so
-    // the transport can encode them as Anthropic image content
-    // blocks. We KEEP the Attachment entry in `drained.attachments`
-    // — just with `body` moved out — so placeholder indices in
-    // `user.text` remain valid (a paste followed by an @file by an
-    // image would have placeholders 0, 1, 2; renumbering after erase
-    // would desynchronise the text with the vector). The wire
-    // expander emits a textual marker for kind==Image; the renderer
-    // surfaces the same chip caption it would for any other kind.
-    for (auto& att : drained.attachments) {
-        if (att.kind == Attachment::Kind::Image) {
-            ImageContent img;
-            img.media_type = att.media_type;     // copy: path/type stays on Attachment
-            img.set_bytes(att.body.bytes());
-            // Trace the hand-off. An image that is captured correctly but
-            // never reaches the wire looks IDENTICAL to one that was never
-            // captured — the prose marker goes out either way, so the model
-            // is told "there is an image here" and shown nothing. Logging
-            // the size here, and the reason at the wire gate, makes the two
-            // distinguishable from the log instead of by bisecting code.
-            const auto dims = ::xibe::util::image_dimensions(img.bytes());
-            AGT_LOG(Ui, Info, "submit.image_lift",
-                    "media_type={} bytes={} dims={}x{} within_limits={}",
-                    img.media_type, img.bytes().size(), dims.w, dims.h,
-                    ::xibe::util::image_within_wire_limits(img.bytes()) ? 1 : 0);
-            user.images.push_back(std::move(img));
-        }
-    }
-    user.text        = std::move(drained.text);
-    user.attachments = std::move(drained.attachments);
-
-    // ── User-explicit skill activation (spec: slash-command syntax) ──
-    // `/skill-name [rest of prompt]` — the harness intercepts the token,
-    // splices the skill's full activation payload into the message, and
-    // marks it active (so a later model-driven `skill` call dedups).
-    // The model receives the instructions without having to take an
-    // activation action itself. Only the FIRST token is considered, and
-    // only when it exactly matches a discovered skill — `/compact` and
-    // friends fall through to their existing handlers untouched.
-    if (!user.text.empty() && user.text.front() == '/') {
-        auto sp  = user.text.find_first_of(" \t\n");
-        auto tok = user.text.substr(1, sp == std::string::npos
-                                           ? std::string::npos : sp - 1);
-        const auto* sk = m.ui.library.skill(tok);
-        if (sk) {
-            std::string rest = sp == std::string::npos
-                ? std::string{}
-                : std::string{user.text.substr(sp + 1)};
-            std::string expanded;
-            // "Already active" is derived from what the model can see, not
-            // from a session set: after /compact the old body is summarised
-            // away and the skill must be loaded again, which a stored set
-            // got wrong (tools/skills.hpp, "derived from the transcript").
-            if (!tools::skills::is_active_in(sk->name,
-                                             ::xibe::visible_text(m.d.current))) {
-                expanded  = tools::skills::activation_payload(*sk, m.ui.library.skill_approvals);
-                expanded += "\n\nFollow the skill instructions above";
-                expanded += rest.empty() ? "." : " for this task: " + rest;
-            } else {
-                // Already active this session — don't re-inject the body.
-                expanded = "Apply the already-loaded '" + sk->name
-                         + "' skill" + (rest.empty() ? "." : ": " + rest);
-            }
-            user.text = std::move(expanded);
-        }
-    }
+    // Drain composer → chip-form text + attachments, then build the
+    // message (image lift, /skill activation) the way a steer builds its.
+    Message user = user_message_from(m, drain_composer(m));
 
     if (m.d.current.title.empty()) {
         // Title generation should see human-readable text, not raw

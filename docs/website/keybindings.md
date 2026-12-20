@@ -72,7 +72,7 @@ The composer is a readline-style editor.
 |---|---|
 | [[Enter]] | Send the message (or, while streaming, queue it) |
 | [[Shift+Enter]] | Insert a newline |
-| [[Alt+Enter]] | Insert a newline (for terminals that don't send Shift+Enter) |
+| [[Alt+Enter]] | Insert a newline (for terminals that don't send Shift+Enter). On an empty composer with messages queued behind a running turn, it [steers](#queue-behavior) them in instead |
 | [[Ctrl+E]] | Open the prompt in `$XIBE_EDITOR` (else `$EDITOR`); saving and quitting puts the edited text back. Not available while the prompt has attachment chips |
 | [[/]] | At the start of a line: open the `/` command menu. [[↑]]/[[↓]] or [[Ctrl+P]]/[[Ctrl+N]] move, [[Tab]] completes, [[Enter]] completes a partial name or runs an exact one, [[Esc]] hides it |
 | [[@]] | At a word boundary: open the file picker; inserts an `@file` chip |
@@ -115,15 +115,21 @@ Some terminals take [[Ctrl+V]] for their own paste (Windows Terminal does). [[Al
 | [[Alt+↑]] | Edit queued messages one at a time (newest first) |
 | [[Alt+↓]] | Step back out of the queue editor toward your draft |
 | [[Alt+Backspace]] | Drop the most recently queued message (empty composer, not editing the queue) |
+| [[Alt+Enter]] | **Steer**: on an empty composer while a turn runs, send the queued messages in at the next step instead of when the turn ends |
 
 ## Queue behavior
 
-Typing while a turn runs **queues** your message instead of interrupting. Two ways to change the queue:
+Typing while a turn runs **queues** your message instead of interrupting. Three ways to change the queue:
 
+- **[[Alt+Enter]] on an empty composer** steers: every queued message goes in at the turn's **next step** instead of waiting for the turn to end. Nothing is cut off. A running tool finishes, and the model reads your message along with its result before it decides what to do next. The preview rows change to `steering · read before the next step`, and in the transcript the message is tagged `steered mid-turn`. If the model is writing its final answer and doesn't call another tool, the message is sent as soon as it finishes, like a normal queued message. When no turn is running, [[Alt+Enter]] sends the queue straight away.
 - **[[↑]] on an empty composer** pulls *every* queued message back into the box at once (one per line). This empties the queue, so send again to re-queue.
 - **[[Alt+↑]] / [[Alt+↓]]** step through the queue **one message at a time**. [[Enter]] puts the edited message back in its place. This works even with text in the composer.
 
-The composer placeholder shows `press ↑ to edit queued — type to queue another…` when it applies.
+While messages are waiting, the composer placeholder shows `alt+↵ steer in now · ↑ edit — type to queue another…`.
+
+:::note
+Windows Terminal uses [[Alt+Enter]] for full screen by default. To steer (or insert newlines with it), unbind it under Settings → Actions, or add `{ "command": "unbound", "keys": "alt+enter" }` to your `settings.json`.
+:::
 
 ## Thread list ([[Ctrl+J]])
 

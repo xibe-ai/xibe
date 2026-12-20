@@ -2042,6 +2042,13 @@ maya::Turn::Config turn_config(const Message& msg, std::size_t msg_idx,
                           /*checkpoint=*/msg.role == Role::User
                               && msg.checkpoint_id.has_value());
     if (!meta_override.empty()) cfg.meta = std::string{meta_override};
+    // A steer (#166) went in mid-turn, between a tool and the next step.
+    // Without the tag it reads as a prompt the agent then ignored the turn
+    // above for -- with it, the reply under it is plainly the same run,
+    // turned. Frozen with the turn, so it stays in scrollback.
+    else if (msg.steered && msg.role == Role::User)
+        cfg.meta = cfg.meta.empty() ? std::string{"steered mid-turn"}
+                                    : cfg.meta + ui::mark::gap_sep + "steered mid-turn";
     // Smart Mode role tag, leading the meta strip so the delegation trace
     // reads down the right-hand gutter: "strategist · 12:34 · 4.2s · turn 3".
     if (!style.role_label.empty())

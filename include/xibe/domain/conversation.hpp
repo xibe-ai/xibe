@@ -907,6 +907,20 @@ struct Message {
             && !proactive.has_value() && !smart_routing;
     }
 
+    // Steered (#166): the user typed this while a turn was running, and it
+    // went in at that turn's next step instead of opening a turn of its own.
+    // Still typed_by_user (history, titles, the picker count it), but it
+    // does not OPEN a turn: the route, the turn-size note and the effort
+    // stamp stay on the prompt that did, so a steer never re-routes the
+    // turn mid-flight or rewrites a cached prefix. The wire frames it as a
+    // message sent while the model worked; the view tags it. Persisted.
+    bool steered = false;
+
+    // The user prompt that started a turn: typed, and not a steer.
+    [[nodiscard]] bool opens_turn() const noexcept {
+        return typed_by_user() && !steered;
+    }
+
     // Smart Mode's size for the turn this user message opened, stamped once
     // when the turn first launches. The wire appends its <turn-size> note to
     // this message (prefill::smart_mode_turn_note), so the note is the same
@@ -1050,6 +1064,7 @@ struct Message {
             mix(64ULL);
             mix(fork_transcript.size());
         }
+        if (steered) mix(128ULL);
         // Quantize confidence to a bar-relevant bucket so a card whose
         // confidence changed (re-injection) invalidates the cache, without
         // churning on float noise. Only proactive messages carry it.

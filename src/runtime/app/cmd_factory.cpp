@@ -899,7 +899,7 @@ TurnRouting resolve_turn_routing(const Model& m) {
     for (auto it = m.d.current.messages.rbegin();
          it != m.d.current.messages.rend(); ++it)
         if (it->role == Role::User && !it->is_proactive_context()
-            && !it->smart_routing && !it->fork_note) {
+            && !it->smart_routing && !it->fork_note && !it->steered) {
             newest_user = it->text;
             newest_id = it->id.value;
             nu_index = static_cast<std::size_t>(m.d.current.messages.rend() - it) - 1;
@@ -1342,7 +1342,7 @@ Cmd launch_stream(Model& m) {
             prefill::effective_prefill(m.d.persisted.prefill), orchestrate)) {
         auto stamp = [&](std::vector<Message>& msgs) {
             for (auto it = msgs.rbegin(); it != msgs.rend(); ++it)
-                if (it->typed_by_user()) {
+                if (it->opens_turn()) {
                     if (!it->turn_tier) it->turn_tier = turn_complexity;
                     return;
                 }
@@ -1436,7 +1436,7 @@ Cmd launch_stream(Model& m) {
             : effort;
         auto stamp_effort = [&](std::vector<Message>& msgs) {
             for (auto it = msgs.rbegin(); it != msgs.rend(); ++it)
-                if (it->typed_by_user()) { it->turn_effort = turn_wire_effort; return; }
+                if (it->opens_turn()) { it->turn_effort = turn_wire_effort; return; }
         };
         stamp_effort(m.d.current.messages);
         stamp_effort(thread_snapshot.messages);
@@ -1695,6 +1695,18 @@ Cmd launch_stream(Model& m) {
                     [](const Message& mm){ return mm.smart_routing; }),
                 messages.end());
         };
+        // A steer (#166) arrives between a tool's result and the model's
+        // next step. Bare, it reads like a new task, and models answer that
+        // by dropping the work in hand; framed, they fold it into the work.
+        // Same words a subagent gets for a message sent while it works.
+        // Wire-only and fixed per message, so the cached prefix holds.
+        auto frame_steers = [](std::vector<Message>& messages) {
+            for (auto& mm : messages)
+                if (mm.steered && mm.role == Role::User)
+                    mm.text = "[Message from the user, sent while you work. Take it into "
+                              "account from here on; it may change what you should do.]\n"
+                            + mm.text;
+        };
 
         tools::plan::Loaded loaded_tools;   // filled on the normal path
         std::optional<SearchScope> search_scope;   // set when tools are planned
@@ -1714,6 +1726,7 @@ Cmd launch_stream(Model& m) {
                 req.context_window = compaction_model_window;
             req.messages = wire_messages_for_compaction(thread, compaction_ctx, compaction_style, compaction_ceiling);
             strip_view_only(req.messages);
+            frame_steers(req.messages);
             // req.tools left empty — summarisation is text-only.
         } else {
             // Worker owns `thread` — move it into the builder so the common
@@ -1726,6 +1739,7 @@ Cmd launch_stream(Model& m) {
             loaded_tools = std::move(in.loaded_tools);
             req.messages = wire_messages_for_impl(std::move(thread));
             strip_view_only(req.messages);
+            frame_steers(req.messages);
             // Adaptive soft-trim: if the wire view is still over the
             // window (no compactions yet, or the latest one is stale
             // and the user has run many turns since), drop oldest raw
@@ -3023,6 +3037,12 @@ Cmd kick_pending_tools(Model& m) {
                     c.retry         = retry::Fresh{};
                 }))
                 return Cmd::batch(std::move(cmds));   // late arrival
+            // Steer (#166): what the user sent while these tools ran goes in
+            // HERE, between the results and the model's next step. Never
+            // earlier: a tool_use must be answered before anything else is
+            // said, and cutting a running tool short to make room would
+            // throw away work the user didn't ask to lose.
+            if (detail::deliver_steers(m)) cmds.push_back(detail::save_current(m));
             Message placeholder;
             placeholder.role = Role::Assistant;
             m.d.current.messages.push_back(std::move(placeholder));

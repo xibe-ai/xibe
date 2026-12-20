@@ -277,6 +277,26 @@ maya::Composer::Config composer_config(const Model& m) {
             ? who + " has finished \xe2\x80\x94 write to carry it on, Esc to go back\xe2\x80\xa6"
             : who + " has finished \xe2\x80\x94 Esc to go back\xe2\x80\xa6";
     }
+    // Messages wait behind a running turn (#166): the empty box is where the
+    // eye goes to wonder when they'll go out, so it says how to send them
+    // now -- and, once steered, that they're on their way. Not while a
+    // permission or question card is asking for an answer: that box speaks
+    // for the card.
+    else if (m.s.active() && !m.ui.composer.queued.empty()
+             && cfg.state != maya::Composer::State::AwaitingPermission
+             && !m.d.pending_question) {
+        const auto& q = m.ui.composer.queued;
+        const bool all_steered = std::ranges::all_of(
+            q, &ComposerState::QueuedMessage::steer);
+        const std::string edit = std::string{ui::mark::up}
+                               + (q.size() == 1 ? " edit" : " edit all");
+        cfg.placeholder_text = all_steered
+            ? "steering in at the next step " + std::string{ui::mark::dot} + " " + edit
+              + " " + ui::mark::dash + " type to queue another" + ui::mark::ellipsis
+            : "alt+" + std::string{ui::mark::enter} + " steer in now " + ui::mark::dot
+              + " " + edit + " " + ui::mark::dash + " type to queue another"
+              + ui::mark::ellipsis;
+    }
     cfg.active_color    = phase_color(m.s.phase);
     cfg.text_color      = fg;
     cfg.accent_color    = accent;

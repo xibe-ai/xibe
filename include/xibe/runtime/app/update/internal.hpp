@@ -158,6 +158,17 @@ void restore_todo_from_thread(Model& m);
 [[nodiscard]] Cmd deliver_bg_notices_idle(Model& m, std::vector<std::string> notices);
 
 Cmd            submit_message(Model& m);
+// A queued/drained composer payload as the User message the wire gets:
+// image bytes lifted onto `images`, `/skill` activation spliced in. The one
+// builder behind a submit and a steer, so the two can never send different
+// bytes for the same text.
+[[nodiscard]] Message user_message_from(const Model& m, ComposerState::QueuedMessage q);
+// Steer (#166): append every queued item marked `steer` to the transcript
+// as a `steered` User message, in queue order, and drop them from the
+// queue. Called at the running turn's next step (kick_pending_tools, as the
+// tool results go out), before the continuation's placeholder. True when
+// anything went in.
+bool           deliver_steers(Model& m);
 // Sync the settings fields that still live as SEPARATE Domain members
 // (model_id, effort, profile, smart, the active provider) into
 // `m.d.persisted`, then save the record. Use this when one of THOSE changed;

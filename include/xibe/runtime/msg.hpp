@@ -169,6 +169,14 @@ struct ComposerQueuePeekPrev {};
 struct ComposerQueuePeekNext {};
 struct ComposerQueuePopLast {};
 
+// Steer (#166): Alt+Enter on an empty composer while a turn runs. Every
+// queued message stops waiting for the turn to END and goes in at the
+// turn's next step instead: when the tools in flight settle, before the
+// model is asked to continue. Nothing is interrupted -- a running tool
+// finishes, the model just reads you before it decides what to do next.
+// Idle, it sends the queue now (the same as the turn-end drain).
+struct ComposerSteer {};
+
 // Word-wise cursor jumps (Ctrl+Left / Ctrl+Right). Word boundaries
 // are whitespace runs; chip placeholders count as a single word.
 struct ComposerCursorWordLeft {};
@@ -1662,7 +1670,7 @@ using ComposerMsg = std::variant<
     ComposerPaste, ImagePathSniffed, ClipboardQueryTimeout, ArmoredPasteStall, ClipboardDiagnosed,
     ClipboardRead,
     ComposerRecallQueued,
-    ComposerQueuePeekPrev, ComposerQueuePeekNext, ComposerQueuePopLast>;
+    ComposerQueuePeekPrev, ComposerQueuePeekNext, ComposerQueuePopLast, ComposerSteer>;
 
 using StreamMsg = std::variant<
     StreamStarted, StreamToolScope, StreamTextDelta, StreamTextBlockClosed,

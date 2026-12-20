@@ -1260,6 +1260,7 @@ struct ComposerKeyState {
     bool in_queue_peek;  // editing a queued item in place (Alt+↑/↓ cycle)
     bool slash_menu = false;    // the `/` menu is showing
     bool slash_exact = false;   // the typed /name is exactly a known one
+    bool busy = false;          // a main-thread turn is running (not a subagent's box)
 };
 
 std::optional<Msg> on_composer(ComposerKeyState s, const KeyEvent& ev);
@@ -1304,6 +1305,15 @@ std::optional<Msg> on_composer(ComposerKeyState s, const KeyEvent& ev) {
                 // way to insert a newline is Alt+Enter — the legacy
                 // binding that EVERY terminal delivers as `\x1b\r`.
                 // Plain Enter still submits.
+                //
+                // Alt+Enter on an EMPTY box with messages queued behind a
+                // running turn steers them in (#166). A newline there would
+                // insert nothing anyone wants, so the chord is free exactly
+                // when steering means something; with text in the box it is
+                // still a newline.
+                if (ev.mods.alt && !ev.mods.shift && s.text_empty && s.has_queued
+                    && s.busy && !s.in_queue_peek)
+                    return Msg{ComposerSteer{}};
                 return (ev.mods.shift || ev.mods.alt)
                        ? Msg{ComposerNewline{}}
                        : Msg{ComposerEnter{}};
@@ -1490,6 +1500,7 @@ std::optional<Msg> on_key(const Model& m, const KeyEvent& ev) {
         m.ui.composer.queue_peek_index().has_value(),
         !slash_rows.empty(),
         slash_exact,
+        m.s.active() && !m.ui.agent_view,
     };
 
     // Changes-strip bulk chords (^A / ^X).

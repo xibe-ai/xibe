@@ -1523,6 +1523,33 @@ Cmd composer_update(Model& m, msg::ComposerMsg cm) {
             }
             return Cmd::none();
         },
+        [&](ComposerSteer) -> Cmd {
+            auto& q = m.ui.composer.queued;
+            if (q.empty()) return Cmd::none();
+            // Idle (the turn ended between the keypress and now, or the
+            // queue outlived a failed turn): there is no turn to steer, so
+            // "now" means send it -- the same drain a finished turn runs.
+            if (!m.s.active()) {
+                if (m.s.oauth_refresh_in_flight)
+                    return set_status_toast(m, "signing in again \xe2\x80\x94 the queue sends once it's done");
+                auto head = std::move(q.front());
+                q.erase(q.begin());
+                m.ui.composer.text        = std::move(head.text);
+                m.ui.composer.attachments = std::move(head.attachments);
+                m.ui.composer.cursor      = static_cast<int>(m.ui.composer.text.size());
+                return submit_message(m);
+            }
+            std::size_t fresh = 0;
+            for (auto& item : q)
+                if (!std::exchange(item.steer, true)) ++fresh;
+            if (fresh == 0) return Cmd::none();   // already on its way
+            // The preview rows under the turn change to say it, but the
+            // keypress deserves an answer where the eye is: the footer.
+            return set_status_toast(m, q.size() == 1
+                ? std::string{"steering \xe2\x80\x94 read before the next step"}
+                : "steering " + std::to_string(q.size())
+                  + " messages \xe2\x80\x94 read before the next step");
+        },
     }, cm);
 
     // The `/` menu's selection belongs to one query. A new query starts at

@@ -492,6 +492,9 @@ json message_to_json(const Message& m) {
         if (!m.fork_transcript.empty())
             j["fork_transcript"] = tools::util::to_valid_utf8(m.fork_transcript);
     }
+    // A steer (#166): the wire frames it as sent mid-turn, so a reload must
+    // keep the flag or the cached prefix changes under it.
+    if (m.steered) j["steered"] = true;
     // Turn provenance: the model that ACTUALLY served this turn (Smart Mode
     // routes it away from the picker selection) and the role it played.
     // Only written when set, so non-Smart-Mode threads gain no bytes.
@@ -937,6 +940,9 @@ std::expected<Message, DeserializeError> message_from_json(const json& j) {
     if (auto it = j.find("fork_transcript");
         it != j.end() && it->is_string())
         m.fork_transcript = it->get<std::string>();
+    if (auto it = j.find("steered");
+        it != j.end() && it->is_boolean())
+        m.steered = it->get<bool>();
     if (j.contains("images")) {
         const auto& arr = j["images"];
         if (!arr.is_array())
@@ -2225,6 +2231,7 @@ static std::uint64_t message_fingerprint(const Message& m) {
     }
     f.num(m.fork_note);
     f.str(m.fork_transcript);
+    f.num(m.steered);
     return f.finish();
 }
 
