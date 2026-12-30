@@ -4,6 +4,32 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
 
 ## [Unreleased]
 
+### Changed
+- **The Background panel (`^D`) handles a long list.** It scrolls, with what
+  is running kept on top, and names, output and times line up in columns.
+  `PgUp` / `PgDn` move ten rows, `Home` / `End` go to the ends.
+- **Cancelling takes effect at once.** A call to an MCP server or an external
+  agent, a file edit waiting for another edit, and a turn waiting for an
+  external agent each checked for a cancel every 10 to 100 ms. They now
+  sleep until there is something to do.
+- **Providers reads better on a narrow terminal.** Under 80 columns the
+  descriptions go, so the name and the status stay whole; every provider
+  you are signed in to says `✓ signed in`.
+
+### Fixed
+- **The sign-in page stays open.** xibe put a time limit on the program that
+  opens your browser. Where that program is the browser's own parent, the
+  limit could close the page you were signing in on. It now runs on its own.
+- **Answers in the Background panel fit a small terminal.** At 60 columns
+  the reply to `b` or `x` was cut off; the command's name is shortened
+  instead.
+- **A subagent you follow up with keeps its name** in the Background panel,
+  instead of taking the first line of the follow-up.
+- **Enter in the command palette with no match keeps what you typed.** It
+  closed the palette.
+- **`xibe --help` prints to stdout**, so it can be piped to a pager or
+  `grep`. (#172, thanks @shtanko-sv)
+
 ## [0.9.87] - 2026-12-27
 
 ### Fixed
