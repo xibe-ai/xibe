@@ -419,6 +419,8 @@ int main() {
 
         auto late = call_task({{"session_id", id}, {"prompt", "one more thing"}});
         check(!has(late.text, "Sent to"), "B: a finished agent is resumed, not messaged");
+        info = aj::find(cap, id);
+        check(info && info->title == "Map the auth flow", "B: ... and keeps its name in the list");
     }
 
     // ── C. Attached, then moved to the background ───────────────────────

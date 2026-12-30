@@ -230,6 +230,8 @@ Cmd palette_update(Model& m, msg::PaletteMsg pm) {
             // close() destroys that alternative (the old code read o->index
             // through the dangling pointer afterwards).
             const int idx = o->index;
+            // Nothing matches: the list says so. Closing would lose the query.
+            if (matches.empty() && !o->query.empty()) return Cmd::none();
             if (matches.empty()
                 || idx < 0
                 || idx >= static_cast<int>(matches.size())) {

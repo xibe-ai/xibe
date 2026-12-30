@@ -827,7 +827,8 @@ TEST_CASE("background panel: commands sit under the agents, with their output") 
     CHECK(has(f, "RUNNING IN THE BACKGROUND"));
     CHECK(has(f, "FINISHED"));
     CHECK_FALSE(has(f, "THE TURN IS WAITING ON"));       // nothing holds the turn up
-    CHECK(has(f, "$ npm test   exit 1   FAIL login"));   // "$": a command, not an agent
+    // "$": a command, not an agent. Names share a column, so what follows does.
+    CHECK(has(f, "$ npm test      exit 1   FAIL login"));
     CHECK(has(f, "$ npm run dev   listening on :5173"));   // its row says how it's doing
     CHECK(has(f, "Its result is posted when it ends"));
     CHECK(has(f, "exit 1"));
@@ -860,6 +861,44 @@ TEST_CASE("background panel: commands sit under the agents, with their output") 
     CHECK_FALSE(m.ui.panel.get<pn::Agents>()->confirm_stop);
     CHECK(has(frame(m), "reviewer has already finished"));
     CHECK(app::subs_key(step(std::move(m), Msg{CloseAgents{}})).job_logs.empty());
+}
+
+TEST_CASE("background panel: a long history scrolls instead of filling the screen") {
+    install_stub_deps();
+    auto jobs = sample_jobs();
+    const auto now = maya::anim_now();
+    for (int i = 0; i < 30; ++i) {
+        tools::bg_jobs::Job j;
+        j.id = "proc-" + std::to_string(100 + i); j.command = "make t" + std::to_string(100 + i);
+        j.running = false; j.code = 0;
+        j.started = now - 500s; j.ended = now - 200s - std::chrono::seconds{i};
+        jobs.push_back(j);
+    }
+    Model m = step(open_with({}), Msg{JobsChanged{jobs}});
+    const auto rows = [](const std::string& s) { return std::ranges::count(s, '\n'); };
+    auto f = frame(m);
+    CHECK(has(f, "FINISHED \xc2\xb7 31"));
+    CHECK(has(f, "npm run dev"));
+    CHECK_FALSE(has(f, "make t129"));
+    CHECK_FALSE(has(f, "exit 0"));         // the mark says it
+    CHECK(rows(f) <= 40);
+    const auto tall = rows(f);
+    // The frame holds still while the cursor walks, and the cursor's row shows.
+    m = step(std::move(m), Msg{AgentsMove{+1000}});
+    f = frame(m);
+    CHECK(has(f, "make t129"));
+    CHECK(rows(f) == tall);
+    m = step(std::move(m), Msg{AgentsMove{-1000}});
+    CHECK(has(frame(m), "RUNNING IN THE BACKGROUND"));
+}
+
+TEST_CASE("background panel: how a command ended is whole on a narrow screen") {
+    install_stub_deps();
+    auto jobs = sample_jobs();
+    jobs[0].command = "python3 tools/check_everything.py --all --verbose";
+    jobs[0].code = 124;
+    Model m = step(open_with({}), Msg{JobsChanged{jobs}});
+    CHECK(has(frame(m, 60), "exit 124"));
 }
 
 TEST_CASE("background panel: Enter on a command opens all of its output, live") {
@@ -947,6 +986,17 @@ TEST_CASE("background panel: stopping a command takes two presses") {
     m = step(std::move(m), Msg{JobsChanged{jobs}});
     CHECK(has(frame(m), "stopped by the agent"));
     CHECK_FALSE(has(frame(m), "exit 143"));
+}
+
+TEST_CASE("background panel: on a narrow screen the name is cut, not the answer") {
+    install_stub_deps();
+    auto jobs = sample_jobs();
+    jobs[1].command = "npm run dev -- --host 0.0.0.0 --port 5173";
+    Model m = step(open_with({}), Msg{JobsChanged{jobs}});
+    m = step(std::move(m), Msg{AgentsBackground{}});
+    CHECK(has(screen(m, 60, 30), "` is already in the background"));
+    m = step(std::move(m), Msg{AgentsStop{}});
+    CHECK(has(screen(m, 60, 30), "x again to stop npm run dev"));
 }
 
 TEST_CASE("background: the chip names commands, and quitting with one running asks once") {

@@ -447,7 +447,8 @@ TEST_CASE("stats_golden: every tab renders byte-identically") {
     // the clip scan, the overrun check and every feature assertion stayed
     // green across the sweep.
     // Re-pinned for square frame corners (┌┐└┘ for ╭╮╰╯): the stroke shape.
-    const std::uint64_t kGoldenHash = 0x5475047ceedd027bull;
+    // Re-pinned for the footer's key names: Tab / Esc, as in every other panel.
+    const std::uint64_t kGoldenHash = 0x50c8f8d703d88dbbull;
     const std::uint64_t got = fnv1a(out);
 
     if (kGoldenHash == 0) {

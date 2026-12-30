@@ -135,12 +135,12 @@ Element palette_panel(const Model& m) {
         cfg.footer.push_back(ui::pane::Position{.at = o->index, .of = static_cast<int>(matches.size()),
                                             .noun = "commands"});
     }
-    cfg.footer.push_back(key_hints({
-        {ui::mark::updown, "move", 5},   // ↑↓
-        {"type", "filter", 3},
-        {"Enter", "run", 6},
-        {"Esc", "close", 3},
-    }));
+    std::vector<Hint> keys;
+    if (!matches.empty()) keys.push_back({ui::mark::updown, "move", 5});   // ↑↓
+    keys.push_back({"type", "filter", 3});
+    if (!matches.empty()) keys.push_back({"Enter", "run", 6});
+    keys.push_back({"Esc", "close", 3});
+    cfg.footer.push_back(key_hints(std::move(keys)));
 
     return Panel{std::move(cfg)}.build();
 }

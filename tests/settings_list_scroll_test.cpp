@@ -144,7 +144,7 @@ TEST_CASE("settings list: bounded, clipped, and scrollable") {
                       "no list row is painted at/below the bottom border");
         int footer_row = -1;
         for (int y = 0; y < last_nonblank; ++y)
-            if (lines[static_cast<std::size_t>(y)].find("esc close")
+            if (lines[static_cast<std::size_t>(y)].find("Esc close")
                     != std::string::npos
                 || lines[static_cast<std::size_t>(y)].find("esc back")
                     != std::string::npos)

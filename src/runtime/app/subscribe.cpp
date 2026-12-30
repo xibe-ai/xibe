@@ -777,7 +777,9 @@ std::optional<Msg> on_agents_panel(const KeyEvent& ev) {
     s.letter_verbs = {{U'b', [] { return Msg{AgentsBackground{}}; }},
                       {U'x', [] { return Msg{AgentsStop{}}; }}};
     s.jump      = [](nav::Jump j) {
-        return Msg{AgentsMove{j == nav::Jump::Home || j == nav::Jump::PageUp ? -1000 : 1000}};
+        return Msg{AgentsMove{j == nav::Jump::Home   ? -1000
+                            : j == nav::Jump::PageUp ? -10
+                            : j == nav::Jump::End    ? 1000 : 10}};
     };
     s.toggle_close_chord = U'd';
     s.extra = [](const KeyEvent& e) -> std::optional<Msg> {

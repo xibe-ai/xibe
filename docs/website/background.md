@@ -72,7 +72,7 @@ The list is grouped by what you can do about each row:
 
 - **The turn is waiting on:** a command or a subagent the agent is waiting for. [[b]] moves it to the background, and the cursor stays on it.
 - **Running in the background:** nothing waits for these. Oldest first, so a new one joins the bottom and the rows you are looking at don't move.
-- **Finished:** how each ended (`✓`, `✗`, the exit code) and the last thing it printed. Newest first.
+- **Finished:** how each ended (`✓`, or `✗` with the exit code) and the last thing it printed. Newest first. A long list scrolls.
 
 What a key did, or why it did nothing, is said in the list itself.
 
@@ -80,7 +80,7 @@ Under the list, the selected row shows what it is doing right now and what happe
 
 | Key | Does |
 |---|---|
-| [[↑]] / [[↓]] | Select a row |
+| [[↑]] / [[↓]] | Select a row. [[PgUp]] / [[PgDn]] move ten, [[Home]] / [[End]] go to the ends |
 | [[Enter]] | A command: open all of its output. A subagent: go inside it |
 | [[b]] | Move the selected command or subagent to the background |
 | [[Ctrl+B]] | Move everything the turn is waiting on, as it does outside the list |

@@ -92,9 +92,8 @@ Cmd diff_review_update(Model& m, msg::DiffReviewMsg dm) {
         ascend(m);   // decision committed above; Esc lands where you came from
         auto cmd = set_status_toast(m,
             reverted == 0
-                ? (done ? "review complete — all " : "review closed — all ")
-                    + std::to_string(kept)
-                    + (kept == 1 ? " change" : " changes") + " kept"
+                ? std::string{done ? "review complete — " : "review closed — "}
+                    + (kept == 1 ? "1 change" : "all " + std::to_string(kept) + " changes") + " kept"
                 : (done ? "review complete — " : "review closed — ")
                     + std::to_string(reverted)
                     + " undone, " + std::to_string(kept) + " kept");

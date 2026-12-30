@@ -95,6 +95,13 @@ Model run_from_palette(Model m, std::string_view query, Command expect) {
 
 } // namespace
 
+TEST_CASE("palette: Enter with no match keeps what was typed") {
+    install_stub_deps();
+    Model m = run_from_palette(Model{}, "zzqq", Command::NewThread);
+    REQUIRE(m.ui.panel.is<pn::Palette>());
+    CHECK(m.ui.panel.get<pn::Palette>()->query == "zzqq");
+}
+
 TEST_CASE("settings nav: ^S then Esc closes to the thread") {
     // A direct chord is not navigation — you did not descend from anywhere, so
     // there is nothing to go back to and Esc means "done".

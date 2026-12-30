@@ -13,8 +13,9 @@
 //   │  RUNNING IN THE BACKGROUND                        │
 //   │  ⠋ explorer   map the auth flow        2m 13s     │
 //   │  ⠋ $ npm run dev   ready on :5173         12m     │
-//   │  FINISHED                                         │
-//   │  ✗ $ npm test   exit 1   FAIL login    3m ago     │
+//   │                                                   │
+//   │  FINISHED · 1                                     │
+//   │  ✗ $ npm test      exit 1   FAIL login   3m ago   │
 //   │ ───────────────────────────────────────────────── │
 //   │  fix the login test                               │
 //   │  Agent sa-1a2b · coder · sonnet · turn 7/64       │
@@ -64,7 +65,8 @@ std::string ago(std::chrono::steady_clock::time_point t, std::chrono::steady_clo
     if (s < 10)   return "just now";
     if (s < 60)   return std::to_string(s) + "s ago";
     if (s < 3600) return std::to_string(s / 60) + "m ago";
-    return std::to_string(s / 3600) + "h ago";
+    if (s < 86400) return std::to_string(s / 3600) + "h ago";
+    return std::to_string(s / 86400) + "d ago";
 }
 
 std::size_t unread(const Info& a) {
@@ -201,7 +203,10 @@ Panel::Item agent_row(const Info& a, std::chrono::steady_clock::time_point now,
         if (const auto n = unread(a); n > 0)
             tail += " \xc2\xb7 " + std::to_string(n) + " queued";
     } else {
-        tail += std::string{tools::agent_jobs::state_name(a.state)} + " \xc2\xb7 " + ago(a.ended, now);
+        // Its ✓ says done; only the other endings need the word.
+        if (a.state != State::Done)
+            tail += std::string{tools::agent_jobs::state_name(a.state)} + " \xc2\xb7 ";
+        tail += ago(a.ended, now);
     }
     row.trailing       = std::move(tail);
     row.trailing_style = fg_dim(muted);
@@ -251,7 +256,7 @@ void agent_detail(std::vector<Element>& out, const Info& a, std::chrono::steady_
             out.push_back(pane::ChildOutput{.text = line.text, .thought = line.thought});
         // What happens next, said where the question is asked.
         if (a.background && a.parent.empty())
-            out.push_back(pane::Help{"The conversation carries on. Its report is posted when it finishes."});
+            out.push_back(pane::Help{"Its report is posted when it finishes."});
     } else {
         const auto took = elapsed(a.ended - a.started);
         using K = pane::Status::Kind;
@@ -298,54 +303,87 @@ std::string job_outcome(const pa::Job& j) {
     return j.code ? "exit " + std::to_string(*j.code) : std::string{"ended"};
 }
 
-// "$" says it is a command, then the name in full ink, how it ended in that
-// outcome's colour, then what it last printed, dim: every command's state
-// readable without selecting it.
-Panel::Item job_row(const pa::Job& j, const std::vector<std::string>& log,
-                    std::chrono::steady_clock::time_point now) {
-    Panel::Item row;
-    row.badge = j.running ? spinner() : j.stopped() ? std::string{mark::stop}
-              : j.failed() ? std::string{mark::fail} : std::string{mark::ok};
-    row.badge_style = fg_bold(j.running ? info : j.stopped() ? muted : j.failed() ? danger : success);
+// The most columns a command's name may take in the list: a third, so how it
+// ended still fits beside it on a narrow screen.
+std::size_t name_cap() {
+    return static_cast<std::size_t>(std::clamp(panel_terminal_cols() / 3, 16, 56));
+}
+
+// "$" says it is a command, then the name in full ink, how it ended if not
+// well, then what it last printed, dim. Names are padded to `name_w`, so what
+// they printed reads down one column.
+void command_cells(Panel::Item& row, const std::string& name, int name_w,
+                   const std::string& outcome, maya::Color outcome_hue, std::string_view last) {
     const auto add = [&](const std::string& s, maya::Style st) {
         const std::size_t from = row.leading.size();
         row.leading += s;
         row.spans.push_back({from, row.leading.size(), st});
     };
+    // Tools pad their own columns; on one row that is only a hole.
+    std::string said;
+    for (const char c : one_line(std::string{last}))
+        if (c != ' ' || (!said.empty() && said.back() != ' ')) said += c;
     add("$ ", fg_dim(muted));
-    add(pa::short_name(j, static_cast<std::size_t>(std::clamp(panel_terminal_cols() / 2 - 10, 22, 70))),
-        fg_of(fg));
-    if (!j.running)
-        add("   " + job_outcome(j), fg_of(j.stopped() ? muted : j.failed() ? danger : success));
-    const auto last = !log.empty() ? log : tools::bg_jobs::last_lines(j.tail, 1);
-    if (!last.empty()) add("   " + one_line(last.back()), fg_dim(muted));
-    row.leading_style = fg_dim(muted);
-    row.trailing = j.running ? elapsed(now - j.started) : ago(j.ended, now);
+    add(name, fg_of(fg));
+    if (!outcome.empty() || !said.empty())
+        add(std::string(static_cast<std::size_t>(std::max(0, name_w - maya::string_width(name))), ' '),
+            fg_dim(muted));
+    if (!outcome.empty()) add("   " + outcome, fg_of(outcome_hue));
+    if (!said.empty()) add("   " + said, fg_dim(muted));
+    row.leading_style  = fg_dim(muted);
     row.trailing_style = fg_dim(muted);
+}
+
+Panel::Item job_row(const pa::Job& j, const std::vector<std::string>& log, int name_w,
+                    std::chrono::steady_clock::time_point now) {
+    Panel::Item row;
+    row.badge = j.running ? spinner() : j.stopped() ? std::string{mark::stop}
+              : j.failed() ? std::string{mark::fail} : std::string{mark::ok};
+    row.badge_style = fg_bold(j.running ? info : j.stopped() ? muted : j.failed() ? danger : success);
+    const auto last = !log.empty() ? log : tools::bg_jobs::last_lines(j.tail, 1);
+    // Its ✓ says exit 0.
+    const bool well = j.running || (!j.stopped() && !j.failed());
+    command_cells(row, pa::short_name(j, name_cap()), name_w, well ? std::string{} : job_outcome(j),
+                  j.stopped() ? muted : danger, last.empty() ? std::string_view{} : last.back());
+    row.trailing = j.running ? elapsed(now - j.started) : ago(j.ended, now);
     return row;
+}
+
+// The whole command, which its row may have cut. At most two rows of it: a
+// script can be pages long, and Enter shows what matters, its output.
+Element command_line(const std::string& command) {
+    std::string full = one_line(command);
+    const auto room = static_cast<std::size_t>(std::max(40, 2 * (panel_terminal_cols() - 16)));
+    if (full.size() > room) {
+        std::size_t cut = room;
+        while (cut > 0 && (static_cast<unsigned char>(full[cut]) & 0xC0) == 0x80) --cut;
+        full.resize(cut);
+        full += "\xe2\x80\xa6";
+    }
+    return pane::Lede{"$ " + full};
 }
 
 // The selected command: what it is, how it stands, its newest output.
 void job_detail(std::vector<Element>& out, const Model& m, const pa::Job& j,
                 const std::vector<std::string>& log) {
-    const std::string name = tools::bg_jobs::job_name(j.command);
-    const std::string full = one_line(j.command);
-    out.push_back(pane::Lede{name});
-    if (full != name) out.push_back(pane::Note{"$ " + full});
-    std::string facts = "Command " + j.id;
+    out.push_back(command_line(j.command));
+    // How it stands, then the id its cards carry and where it came from.
+    std::string facts = " \xc2\xb7 " + j.id;
     if (!j.reader.empty()) facts += " \xc2\xb7 started by a subagent";
     else if (!j.conversation.empty() && j.conversation != m.d.current.id.value)
         facts += " \xc2\xb7 started in another thread";
-    out.push_back(pane::Note{std::move(facts)});
-    if (!j.running) {
+    using K = pane::Status::Kind;
+    if (j.running) {
+        out.push_back(pane::Status{spinner() + " running",
+                                   " for " + elapsed(maya::anim_now() - j.started) + facts, K::Info});
+    } else {
         const auto took = elapsed(j.ended - j.started);
-        using K = pane::Status::Kind;
         out.push_back(j.stopped()
             ? pane::Status{std::string{mark::stop} + (j.by_user ? " stopped by you" : " stopped by the agent"),
-                           " after " + took, K::Quiet}
+                           " after " + took + facts, K::Quiet}
             : j.failed()
-            ? pane::Status{std::string{mark::fail} + " " + job_outcome(j), " after " + took, K::Error}
-            : pane::Status{std::string{mark::ok} + " " + job_outcome(j), " after " + took, K::Ok});
+            ? pane::Status{std::string{mark::fail} + " " + job_outcome(j), " after " + took + facts, K::Error}
+            : pane::Status{std::string{mark::ok} + " " + job_outcome(j), " after " + took + facts, K::Ok});
     }
     // The newest few lines; Enter opens all of it.
     const std::size_t kRows = 5;
@@ -355,43 +393,34 @@ void job_detail(std::vector<Element>& out, const Model& m, const pa::Job& j,
         out.push_back(pane::ChildOutput{.text = lines[i], .failed = j.failed()});
     if (lines.empty())
         out.push_back(pane::Note{j.running ? "No output yet." : "It printed nothing."});
-    if (!j.log.empty() && !j.running) out.push_back(pane::Help{"Full output: " + j.log});
+    // Where the file is, when that is one row; Enter opens it either way.
+    if (const std::string full = "Full output: " + j.log; !j.log.empty() && !j.running
+        && maya::string_width(full) + 2 <= Panel::Config::content_width(panel_terminal_cols() - 4))
+        out.push_back(pane::Help{full});
     // What happens next, said where the question is asked.
     if (j.running && j.reader.empty()
         && (j.conversation.empty() || j.conversation == m.d.current.id.value))
         out.push_back(pane::Help{m.d.persisted.background_notify == "off"
-            ? "The conversation carries on. The agent checks on it itself."
-            : "The conversation carries on. Its result is posted when it ends."});
+            ? "The agent checks on it itself."
+            : "Its result is posted when it ends."});
 }
 
 // ── Commands the turn is waiting on ────────────────────────────────────
 
 // The same row as a background command's: "$", the name, what it last printed.
-Panel::Item held_row(const pa::Held& h, std::chrono::steady_clock::time_point now) {
+Panel::Item held_row(const pa::Held& h, int name_w, std::chrono::steady_clock::time_point now) {
     Panel::Item row;
     row.badge = spinner();
     row.badge_style = fg_bold(warn);
-    const auto add = [&](const std::string& s, maya::Style st) {
-        const std::size_t from = row.leading.size();
-        row.leading += s;
-        row.spans.push_back({from, row.leading.size(), st});
-    };
-    add("$ ", fg_dim(muted));
-    add(pa::short_name(h, static_cast<std::size_t>(std::clamp(panel_terminal_cols() / 2 - 10, 22, 70))),
-        fg_of(fg));
-    if (const auto last = tools::bg_jobs::last_lines(h.output, 1); !last.empty())
-        add("   " + one_line(last.back()), fg_dim(muted));
-    row.leading_style = fg_dim(muted);
+    const auto last = tools::bg_jobs::last_lines(h.output, 1);
+    command_cells(row, pa::short_name(h, name_cap()), name_w, {}, muted,
+                  last.empty() ? std::string_view{} : last.back());
     row.trailing = elapsed(now - h.since);
-    row.trailing_style = fg_dim(muted);
     return row;
 }
 
 void held_detail(std::vector<Element>& out, const pa::Held& h) {
-    const std::string name = tools::bg_jobs::job_name(h.command);
-    const std::string full = one_line(h.command);
-    out.push_back(pane::Lede{name});
-    if (full != name) out.push_back(pane::Note{"$ " + full});
+    out.push_back(command_line(h.command));
     out.push_back(pane::Note{h.movable
         ? "The turn is waiting on it. b moves it to the background."
         : "The turn is waiting on it. It was started to stop at its time limit, so it can't move.",
@@ -408,6 +437,13 @@ std::string_view section_title(pa::Section s) {
         case pa::Section::Finished: return "Finished";
     }
     return {};
+}
+
+// A line that fits `w` columns: the name inside it gives way, so what it says
+// about the name is never what gets cut.
+std::string fit_name(std::string_view before, std::string_view name, std::string_view after, int w) {
+    const int room = std::max(6, w - maya::string_width(before) - maya::string_width(after));
+    return std::string{before} + maya::truncate_end(name, room) + std::string{after};
 }
 
 }  // namespace
@@ -436,7 +472,31 @@ Element agents_panel(const Model& m) {
         cfg.title += "\xc2\xb7 " + std::to_string(n) + " running ";
     cfg.accent    = role_background;
     cfg.min_width = kPanelWide;
-    cfg.scroll    = nullptr;
+
+    // What the selected row is doing, under the list. Padded to one height
+    // where there is room: the panel sits on the bottom edge, so a detail
+    // that grew and shrank with the cursor would move the list under it.
+    const int cols = std::max(10, panel_terminal_cols() - 4);
+    std::vector<Element> detail;
+    if (hold) {
+        held_detail(detail, *hold);
+    } else if (sel) {
+        agent_detail(detail, *sel, now);
+    } else if (job) {
+        const auto it = p->logs.find(job->id);
+        job_detail(detail, m, *job, it != p->logs.end() ? it->second : std::vector<std::string>{});
+    }
+    int detail_h = 0;
+    if (!detail.empty()) {
+        for (const auto& e : detail)
+            detail_h += maya::measure_element(e, std::max(1, Panel::Config::content_width(cols))).height.value;
+        constexpr int kDetailRows = 8;   // a command with five lines of output
+        constexpr int kListRows   = 10;
+        if (rows.size() > 1
+            && panel_terminal_rows() >= kPickerChromeRows + 2 + kDetailRows + kListRows)
+            for (; detail_h < kDetailRows; ++detail_h) detail.push_back(pane::Gap{});
+        ++detail_h;   // the rule above it
+    }
 
     if (rows.empty()) {
         cfg.prebuilt.push_back(pane::Empty{
@@ -446,9 +506,16 @@ Element agents_panel(const Model& m) {
         cfg.viewport_h = 2;
     } else {
         std::size_t type_w = 0;
-        for (const auto& r : rows)
+        int name_w = 0;
+        std::size_t finished = 0;
+        for (const auto& r : rows) {
             if (r.agent)
                 type_w = std::max(type_w, r.agent->agent_type.size() + 3 * static_cast<std::size_t>(r.depth));
+            else
+                name_w = std::max(name_w, maya::string_width(r.job ? pa::short_name(*r.job, name_cap())
+                                                                   : pa::short_name(*r.held, name_cap())));
+            if (r.section == pa::Section::Finished) ++finished;
+        }
         static const std::vector<std::string> kNoLog;
         const auto log_of = [&](const pa::Job& j) -> const std::vector<std::string>& {
             const auto it = p->logs.find(j.id);
@@ -456,46 +523,48 @@ Element agents_panel(const Model& m) {
         };
         const pa::Row* prev = nullptr;
         for (const auto& r : rows) {
-            if (!prev || prev->section != r.section)
+            if (!prev || prev->section != r.section) {
+                if (prev) cfg.items.push_back(Panel::Item{});   // a blank row between groups
+                std::string title{section_title(r.section)};
+                if (r.section == pa::Section::Finished) title += " \xc2\xb7 " + std::to_string(finished);
                 cfg.items.push_back(section_header(SectionHeader{
-                    std::string{section_title(r.section)},
+                    std::move(title),
                     r.section == pa::Section::Waiting ? warn
                     : r.section == pa::Section::Running ? role_background : muted}));
+            }
             prev = &r;
             if ((r.agent && sel == r.agent) || (r.job && job == r.job) || (r.held && hold == r.held))
                 cfg.selected = static_cast<int>(cfg.items.size());
             if (r.held) {
-                cfg.items.push_back(held_row(*r.held, now));
+                cfg.items.push_back(held_row(*r.held, name_w, now));
             } else if (r.agent) {
                 auto row = agent_row(*r.agent, now, type_w, r.depth);
                 // The one you are inside right now.
                 row.active = m.ui.agent_view && m.ui.agent_view->id == r.agent->id;
                 cfg.items.push_back(std::move(row));
             } else {
-                cfg.items.push_back(job_row(*r.job, log_of(*r.job), now));
+                cfg.items.push_back(job_row(*r.job, log_of(*r.job), name_w, now));
             }
         }
-        cfg.viewport_h = std::min(static_cast<int>(cfg.items.size()), 10);
+        // What has ended piles up: the list scrolls, and what runs stays on top.
+        cfg.scroll     = &p->scroll;
+        cfg.viewport_h = panel_viewport_h(detail_h);
     }
     // The spinners and the elapsed clocks move on their own.
     if (running + running_jobs + held.size() > 0) maya::anim::keep_animating_after(100);
 
-    if (hold) {
+    if (!detail.empty()) {
         cfg.footer.push_back(pane::Rule{});
-        held_detail(cfg.footer, *hold);
-    } else if (sel) {
-        cfg.footer.push_back(pane::Rule{});
-        agent_detail(cfg.footer, *sel, now);
-    } else if (job) {
-        cfg.footer.push_back(pane::Rule{});
-        const auto it = p->logs.find(job->id);
-        job_detail(cfg.footer, m, *job, it != p->logs.end() ? it->second : std::vector<std::string>{});
+        for (auto& e : detail) cfg.footer.push_back(std::move(e));
     }
 
     const bool live = (sel && sel->state == State::Running) || (job && job->running);
+    const int note_w = Panel::Config::content_width(cols) - 2;
     if (p->confirm_stop && (sel || job)) {
-        cfg.note = "x again to stop " + (sel ? sel->agent_type : pa::short_name(*job, 36))
-                 + " \xc2\xb7 any other key cancels";
+        // What is about to stop matters more than how to cancel.
+        const std::string name = sel ? sel->agent_type : pa::short_name(*job, 36);
+        const std::string ask  = "x again to stop " + name + " \xc2\xb7 any other key cancels";
+        cfg.note = maya::string_width(ask) <= note_w ? ask : fit_name("x again to stop ", name, "", note_w);
     } else if (!m.s.status.empty() && m.s.status != "ready" && m.s.status != p->status_before
                && m.s.status_active(now)) {
         // The list covers the status row, so what a key answered, and what
@@ -504,7 +573,12 @@ Element agents_panel(const Model& m) {
         std::string said = m.s.status;
         for (std::string_view here : {" \xc2\xb7 ^D to watch", " \xc2\xb7 ^D to go inside", " \xc2\xb7 ^D"})
             if (const auto i = said.find(here); i != std::string::npos) said.erase(i, here.size());
-        cfg.note = std::move(said);
+        const auto open  = said.find('`');
+        const auto close = open == std::string::npos ? open : said.rfind('`');
+        const std::string_view all{said};
+        cfg.note = close == open || maya::string_width(said) <= note_w ? said
+            : fit_name(all.substr(0, open + 1), all.substr(open + 1, close - open - 1),
+                       all.substr(close), note_w);
     }
 
     cfg.footer.push_back(pane::Gap{});
@@ -518,7 +592,8 @@ Element agents_panel(const Model& m) {
     keys.push_back({"Esc", "close", 4});
     cfg.footer.push_back(key_hints(std::move(keys)));
 
-    return Panel{std::move(cfg)}.build();
+    // Never taller than the screen: the keys are on its last row.
+    return Panel::fit(std::move(cfg), std::max(3, panel_terminal_rows() - 2), cols);
 }
 
 }  // namespace xibe::ui

@@ -318,6 +318,11 @@ struct Agents : WithFrom {
     bool        confirm_stop = false;
     std::map<std::string, std::vector<std::string>> logs;
     std::string status_before;
+    mutable maya::ScrollState scroll = [] {
+        maya::ScrollState s;
+        s.auto_dispatch = false;   // it follows the cursor
+        return s;
+    }();
 };
 
 using Variant = std::variant<

@@ -2674,6 +2674,11 @@ public:
         info.parent     = ctx.agent_id;
         info.agent_type = type_name;
         info.title      = title_of(sreq);
+        // Carried on without a new label: it keeps its name, not the first
+        // line of the follow-up.
+        if (sreq.description.empty())
+            if (const auto was = agent_jobs::find(cap, id); was && !was->title.empty())
+                info.title = was->title;
         info.model      = st.model_override;   // auto: filled in at its first request
         info.background = sreq.background;
         // Counted and claimed in one step: background tasks fanned out in

@@ -184,9 +184,9 @@ Element stats_panel(const Model& m) {
     // other panel's footer. `tab` only appears when there IS another view
     // to switch to.
     std::vector<Hint> keys;
-    if (visible.size() > 1) keys.push_back({"tab", "switch view", 3});
+    if (visible.size() > 1) keys.push_back({"Tab", "switch view", 3});
     keys.push_back({ui::mark::updown, "scroll", 5});   // ↑↓
-    keys.push_back({"esc", "close", 4});
+    keys.push_back({"Esc", "close", 4});
     cfg.footer.push_back(key_hints(std::move(keys)));
     return maya::Panel{std::move(cfg)}.build();
 }

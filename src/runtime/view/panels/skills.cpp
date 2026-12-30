@@ -193,10 +193,10 @@ Element skills_panel(const Model& m) {
                                                           : ui::pane::Status::Kind::Warn});
     }
 
-    cfg.footer.push_back(key_hints({
-        {ui::mark::updown, "move", 5},   // ↑↓
-        {"Esc", "close", 4},
-    }));
+    std::vector<Hint> keys;
+    if (o->rows.size() > 1) keys.push_back({ui::mark::updown, "move", 5});   // ↑↓
+    keys.push_back({"Esc", "close", 4});
+    cfg.footer.push_back(key_hints(std::move(keys)));
 
     // ── The list gets what is LEFT ───────────────────────────────────────
     // Header and footer are rows this panel spends above and below the list,

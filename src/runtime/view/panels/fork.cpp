@@ -70,6 +70,7 @@ Element fork_panel(const Model& m) {
         row.leading_style = fg_of(fg);
         row.trailing      = spec.help;
         row.trailing_style = fg_dim(muted);
+        panel_detail::clip_description(row);
         cfg.items.push_back(std::move(row));
     }
 

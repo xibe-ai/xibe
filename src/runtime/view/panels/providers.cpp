@@ -50,12 +50,6 @@ Element providers_panel(const Model& m) {
     // provider's badge stays consistent.
     auto preset_note = [&](const provider::ProviderPreset& p, bool active)
         -> std::pair<std::string, maya::Color> {
-        auto signed_badge = [&](std::string signed_label) {
-            return std::pair<std::string, maya::Color>{
-                active ? std::string{std::string{ui::mark::ok} + " signed in" + ui::mark::sep + "accounts"}
-                       : std::move(signed_label),
-                active ? success : muted};
-        };
         // OAuth providers whose token lives in their own transport: one
         // uniform status line, answered by the auth vault. Was three
         // near-identical name-keyed blocks calling three different
@@ -63,7 +57,8 @@ Element providers_panel(const Model& m) {
         // table, so a new OAuth provider gets its status row for free.
         if (p.token_in_transport) {
             if (provider::signed_in(p.id, m.d.persisted, m.d.auth))
-                return signed_badge(std::string{p.label} + " (signed in)");
+                return {std::string{ui::mark::ok} + " signed in"
+                            + (active ? std::string{ui::mark::sep} + "accounts" : std::string{}), success};
             return {std::string{ui::mark::warn} + " sign in with " + std::string{p.label}, warn};
         }
         if (p.is_local || p.auth == provider::AuthStyle::None)
@@ -148,6 +143,13 @@ Element providers_panel(const Model& m) {
         return nm + std::string(static_cast<std::size_t>(std::max(1, name_w - w + 2)), ' ');
     };
 
+    // The blurb is the least of a row: on a narrow screen it goes, and the
+    // name and the status stay whole.
+    const bool blurbs = panel_terminal_cols() >= 80;
+    const auto named = [&](const std::string& nm, const std::string& blurb) {
+        return blurbs ? pad_name(nm) + blurb : nm;
+    };
+
     for (std::size_t ri = 0; ri < srows.size(); ++ri) {
         const auto& sr = srows[ri];
         const auto& r  = sr.row;
@@ -218,8 +220,7 @@ Element providers_panel(const Model& m) {
             // pulled every other row a glyph left and undid the alignment.
             row.badge       = active ? ui::mark::on : " ";   // ●
             row.badge_style = fg_of(accent);
-            row.leading = pad_name(std::string{p->label})
-                        + std::string{p->blurb};
+            row.leading = named(std::string{p->label}, std::string{p->blurb});
             // Primary content renders at full foreground (same rule as the
             // model picker): dimming EVERY non-active row to make one stand
             // out inverts the hierarchy — it makes the whole list read as
@@ -250,7 +251,7 @@ Element providers_panel(const Model& m) {
             // rows. Enter adds it to acp-agents.json and switches.
             row.badge          = " ";
             row.badge_style    = fg_of(accent);
-            row.leading        = pad_name(acp_row->label) + acp_row->blurb;
+            row.leading        = named(acp_row->label, std::string{acp_row->blurb});
             row.leading_style  = fg_dim(fg);
             row.trailing       = "installed \xc2\xb7 Enter to set up";
             row.trailing_style = fg_dim(info);
@@ -259,8 +260,7 @@ Element providers_panel(const Model& m) {
             const bool active = (agent->id == active_id);
             row.badge       = active ? ui::mark::on : " ";   // ●
             row.badge_style = fg_of(accent);
-            row.leading        = pad_name(agent->id)
-                               + "external ACP agent (" + agent->command + ")";
+            row.leading        = named(agent->id, "external ACP agent (" + agent->command + ")");
             row.leading_style  = active ? fg_bold(fg) : fg_of(fg);
             row.trailing       = "agent";
             row.trailing_style = fg_dim(info);
@@ -270,7 +270,7 @@ Element providers_panel(const Model& m) {
             const bool confirming = (picker->confirm_remove == *spec);
             row.badge       = active ? ui::mark::on : " ";   // ●
             row.badge_style = fg_of(accent);
-            row.leading        = pad_name(*spec) + "custom OpenAI-compatible host";
+            row.leading        = named(*spec, "custom OpenAI-compatible host");
             row.leading_style  = active ? fg_bold(fg) : fg_of(fg);
             if (confirming) {
                 row.trailing       = std::string{ui::mark::fail} + " press again to remove";
@@ -315,8 +315,8 @@ Element providers_panel(const Model& m) {
             // selecting one, so "add" is legible without reading the label.
             row.badge          = "+";
             row.badge_style    = fg_of(success);
-            row.leading        = pad_name("Custom host\xe2\x80\xa6")
-                               + "any OpenAI-compatible server (host:port)";
+            row.leading        = named("Custom host\xe2\x80\xa6",
+                                     "any OpenAI-compatible server (host:port)");
             row.leading_style  = fg_of(fg);
             row.trailing       = std::string{ui::mark::edit} + " edit";
             row.trailing_style = fg_dim(info);

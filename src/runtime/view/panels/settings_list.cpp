@@ -226,7 +226,7 @@ Element settings_list_panel(const Model& m) {
                                                 .noun = "settings"});
         cfg.footer.push_back(key_hints({{ui::mark::updown, "move", 5},
                                         {ui::mark::enter, "open", 5},
-                                        {"esc", "clear", 5}}));
+                                        {"Esc", "clear", 5}}));
         return Panel{std::move(cfg)}.build();
     }
 
@@ -316,6 +316,7 @@ Element settings_list_panel(const Model& m) {
             row.help = it.secondary;
             row.trailing.clear();
         }
+        if (it.control == se::Item::Control::None) panel_detail::clip_description(row);
         // Armed for removal (first `d` pressed on this row) — paint it as a
         // clear, reversible danger prompt: the second `d` commits, anything
         // else disarms.
@@ -373,7 +374,7 @@ Element settings_list_panel(const Model& m) {
                 && rows[static_cast<std::size_t>(o->index)].control != se::Item::Control::None
                 && !se::is_search(*o);
             if (value_row) keys.push_back({ui::mark::leftright, "change", 5});
-            keys.push_back({"type", "search", 4});
+            keys.push_back({"type", "filter", 4});
         }
         if (o->concern == se::Category::Plugins) {
             // Only keys that do something on THIS row.
@@ -402,7 +403,7 @@ Element settings_list_panel(const Model& m) {
         } else if (can_add(o->concern)) {
             keys.push_back({"a", "add", 2, success});
         }
-        keys.push_back({"esc", "close", 5});
+        keys.push_back({"Esc", "close", 5});
         cfg.footer.push_back(key_hints(std::move(keys)));
     }
 

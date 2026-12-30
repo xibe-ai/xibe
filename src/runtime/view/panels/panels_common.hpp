@@ -172,6 +172,17 @@ inline constexpr int kPickerChromeRows = 7;
     return 80;
 }
 
+// Cut a row's trailing DESCRIPTION to what its label leaves free. Flex takes
+// space from both cells, so a long description could squeeze the one word that
+// says which row it is down to "P…". For prose, not for a value that matters
+// more than its label.
+inline void clip_description(Panel::Item& row) {
+    const int badge = row.badge.empty() ? 0 : maya::string_width(row.badge) + 1;
+    const int room  = Panel::Config::content_width(std::max(10, panel_terminal_cols() - 4))
+                    - 2 /*cursor bar*/ - badge - maya::string_width(row.leading) - 2 /*gap*/;
+    if (room >= 6) row.trailing = maya::detail::truncate_end(row.trailing, room);
+}
+
 // How many columns the provider badge may occupy. The badge is the grouping
 // signal in a flat cross-provider list, so it must stay legible — but it
 // competes with the model NAME the user is actually reading.
