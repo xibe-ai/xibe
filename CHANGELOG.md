@@ -4,6 +4,8 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
 
 ## [Unreleased]
 
+## [0.9.88] - 2026-12-31
+
 ### Changed
 - **The Background panel (`^D`) handles a long list.** It scrolls, with what
   is running kept on top, and names, output and times line up in columns.
