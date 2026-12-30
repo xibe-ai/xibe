@@ -68,7 +68,6 @@
 #  include <sys/file.h>
 #  include <sys/stat.h>
 #  include <unistd.h>
-#  include "xibe/tool/util/exec.hpp"   // run_child: the browser opener
 #endif
 
 namespace xibe::auth {
@@ -981,20 +980,15 @@ void open_browser(const std::string& url) {
     // carries. (The OAuth URL is all url-escaped today, so this is
     // defense-in-depth — but it keeps a future caller who passes an
     // arbitrary URL here safe by construction rather than by luck.)
-#  if MAYA_OS_APPLE
-    const char* opener = "open";
-#  else
-    const char* opener = "xdg-open";
-#  endif
-    // stdin is /dev/null and its output is captured and dropped, so it
-    // cannot scribble on the terminal xibe owns. The opener forks the real
-    // browser and exits promptly; the browser keeps running after it.
-    tools::util::ChildRun run;
-    run.argv = {opener, url};
-    run.idle = std::chrono::seconds{10};
-    run.wall = std::chrono::seconds{20};
-    run.max_output_bytes = 4096;
-    (void)tools::util::run_child(run);
+    // Nobody's child, all three streams /dev/null: it can't scribble on the
+    // terminal xibe owns, and xdg-open is often the browser's own parent, so
+    // a time limit on it would close the page the user is signing in on.
+    maya::platform::process_spec spec;
+    spec.argv      = maya::platform::opener_argv(url);
+    spec.stdout_to = maya::platform::stream_to::null;
+    spec.stderr_to = maya::platform::stream_to::null;
+    if (auto started = maya::platform::start_detached(spec); !started)
+        util::dbglog("auth.browser", "could not start the opener: " + std::string{started.error().what});
 #endif
 }
 

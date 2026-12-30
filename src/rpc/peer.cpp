@@ -24,7 +24,6 @@
 #include "xibe/rpc/peer.hpp"
 
 #include <algorithm>
-#include <atomic>
 #include <cerrno>
 #include <istream>
 #include <ostream>
@@ -401,9 +400,8 @@ void Peer::Core::reader(const maya::unlocked& cap, std::stop_token st) {
 // ── the ticker ─────────────────────────────────────────────────────────────
 //
 // Steps Tick when the nearest deadline passes, and Cancel when a cancelled
-// call's grace runs out. It sleeps in short slices so a nearer time armed
-// meanwhile is honoured promptly, and parks on the engine when there is
-// nothing to time (any with() wakes it to re-check).
+// call's grace runs out. In between it sleeps on the engine: a different
+// nearest time, a close or a stop wakes it, and nothing else does.
 
 namespace {
 jsonrpc::Deadline next_due(const jsonrpc::Engine& e,
@@ -422,16 +420,14 @@ void Peer::Core::ticker(const maya::unlocked& cap, std::stop_token st) {
             return Next{next_due(sh.engine, sh.give_up), sh.closed};
         });
         if (next.closed) return;
-        if (!next.at) {
-            s.wait_with(cap,
-                [](const Shared& sh) { return sh.closed || next_due(sh.engine, sh.give_up).has_value(); },
-                [](Shared&) {});
-            continue;
-        }
         const auto now = Clock::now();
-        if (*next.at > now) {
-            const auto wait = std::min<Clock::duration>(*next.at - now, 50ms);
-            if (maya::delay_for(cap, st, std::chrono::ceil<std::chrono::milliseconds>(wait))) return;
+        if (!next.at || *next.at > now) {
+            const Clock::duration wait = next.at ? *next.at - now : Clock::duration{1h};
+            (void)s.wait_read_for(cap, st, wait,
+                [](const Shared& sh, const jsonrpc::Deadline& at) {
+                    return sh.closed || next_due(sh.engine, sh.give_up) != at;
+                },
+                [](const Shared&, jsonrpc::Deadline) { return true; }, next.at);
             continue;
         }
         perform(cap, s.with(cap, [](Shared& sh, Clock::time_point t) {
@@ -469,22 +465,16 @@ jsonrpc::Completed Peer::call_raw(const maya::unlocked& cap, std::string_view me
     core_->perform(cap, std::move(started.fx));
 
     // A stop on `cancel` may be requested from any thread, holding any lock,
-    // so its callback only raises a flag. This thread -- which holds nothing
+    // so all it does is end the wait below. This thread -- which holds nothing
     // -- acts on it: run on_cancel, tell the peer, and fail the call now or
     // once the grace runs out. Either way it settles as Cancelled.
-    const auto requested = std::make_shared<std::atomic<bool>>(false);
-    std::optional<std::stop_callback<std::function<void()>>> on_stop;
-    if (o.cancel.stop_possible())
-        on_stop.emplace(o.cancel, std::function<void()>{[requested] {
-            requested->store(true, std::memory_order_release);
-        }});
     bool cancel_handled = false;
 
     // Wait for this id's completion: a reply, a Tick past its deadline, a
-    // cancel, or close. Then take it, and drop any grace still armed. The
-    // wait is sliced so a cancel request is acted on within a few ms.
+    // cancel, or close. Then take it, and drop any grace still armed.
     for (;;) {
-        auto [got, ready] = core_->s.wait_with_for(cap, 10ms,
+        auto [got, ready] = core_->s.wait_with_for(cap,
+            cancel_handled ? std::stop_token{} : o.cancel, 1h,
             [](const Core::Shared& s, std::int64_t id) { return s.done.contains(id); },
             [](Core::Shared& s, std::int64_t id) -> std::optional<jsonrpc::Completed> {
                 auto it = s.done.find(id);
@@ -496,7 +486,7 @@ jsonrpc::Completed Peer::call_raw(const maya::unlocked& cap, std::string_view me
         (void)ready;
         if (got) return std::move(*got);
 
-        if (cancel_handled || !requested->load(std::memory_order_acquire)) continue;
+        if (cancel_handled || !o.cancel.stop_requested()) continue;
         cancel_handled = true;
         if (o.on_cancel) {
             try { o.on_cancel(cap); } catch (...) {}

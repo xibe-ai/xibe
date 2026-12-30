@@ -1491,7 +1491,7 @@ set_tests_properties(ui_boundary PROPERTIES LABELS "static")
 #
 # Cost is a file read, no compile. Narrowing a grant is the cheap half of
 # keeping the banlist honest.
-set(_PRUNE ${CMAKE_SOURCE_DIR}/tests/lint/prune_allowlist.cmake)
+set(_PRUNE ${CMAKE_SOURCE_DIR}/third_party/maya/third_party/jaal/tests/lint/prune_allowlist.cmake)
 if(EXISTS ${_PRUNE})
     add_test(NAME allowlist_tight_src
              COMMAND ${CMAKE_COMMAND}

@@ -613,7 +613,8 @@ TurnResult ExternalAcpBackend::prompt(const maya::unlocked&       cap,
         for (;;) {
             if (cancel && cancel->is_cancelled()) return TurnResult::cancelled();
             // The body runs whether or not the wait saw it free: it decides.
-            const auto claimed = turn_busy_.wait_with_for(cap, 100ms,
+            const auto claimed = turn_busy_.wait_with_for(cap,
+                cancel ? cancel->token() : std::stop_token{}, 1h,
                 [](const bool& busy) { return !busy; },
                 [](bool& busy) {
                     if (busy) return false;

@@ -15,10 +15,11 @@
 #include "xibe/tool/util/sandbox.hpp"   // run_git_confined: the repo's config runs confined
 #include "xibe/tool/util/subprocess.hpp"
 
+#include <maya/runtime.hpp>
+
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
-#include <atomic>
 #include <filesystem>
 #include <optional>
 #include <sstream>
@@ -164,9 +165,9 @@ void sweep_stale_scratch_indexes() {
 // excluded at the app level (restore runs only from Idle with
 // thread_loading set; submit refuses while it is).
 std::string prepare_scratch_index() {
-    static std::atomic<unsigned> seq{0};
-    const unsigned n = seq.fetch_add(1, std::memory_order_relaxed);
-    if (n % 16 == 0) sweep_stale_scratch_indexes();
+    static maya::id_source seq;
+    const auto n = seq.next();
+    if (n % 16 == 1) sweep_stale_scratch_indexes();
     // pid in the name too: two xibe in one repo must not share a file.
 #ifdef _WIN32
     const unsigned long pid = ::GetCurrentProcessId();
@@ -273,11 +274,11 @@ std::string git_toplevel() { return repo().in_repo ? repo().root : std::string{}
 // have to spawn `git` on the UI thread (cache cold). See
 // in_git_repo_if_ready().
 namespace {
-std::atomic<bool> g_repo_ready{false};
+maya::flag g_repo_ready;
 }
 
 std::optional<bool> in_git_repo_if_ready(Io) {
-    if (!g_repo_ready.load(std::memory_order_acquire)) return std::nullopt;
+    if (!g_repo_ready.up()) return std::nullopt;
     return repo().in_repo;   // cache already built: this is a pure field read
 }
 
@@ -291,7 +292,7 @@ void prewarm_repo_info(std::stop_token stop) {
     // or a fast exit races static destruction.
     if (stop.stop_requested()) return;
     (void)repo();
-    g_repo_ready.store(true, std::memory_order_release);
+    g_repo_ready.raise();
 }
 
 namespace {

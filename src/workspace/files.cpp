@@ -2,7 +2,6 @@
 #include "xibe/workspace/files.hpp"
 
 #include <algorithm>
-#include <atomic>
 #include <cctype>
 #include <cstdint>
 #include <filesystem>
@@ -418,8 +417,8 @@ namespace {
 // Cmd::task_isolated); the only thing that has to live HERE is "don't do it
 // twice at once", because that is a property of the cache being filled, not
 // of the scheduler filling it.
-std::atomic<bool>& files_building() {
-    static std::atomic<bool> b{false};
+maya::flag& files_building() {
+    static maya::flag b;
     return b;
 }
 }  // namespace
@@ -430,12 +429,11 @@ void prewarm_workspace_files(std::stop_token stop, std::size_t cap) {
     // exceptions. At shutdown jaal stops `stop` and waits for us to return,
     // which matters: the walk touches process-wide caches.
     if (g_files.has_value()) return;   // already warm
-    bool expected = false;
-    if (!files_building().compare_exchange_strong(expected, true)) return;
+    if (!files_building().raise_first()) return;
     // Released on every exit, including a throw from the walk (the task
     // runner swallows it); a stuck latch would leave `@` on "indexing…"
     // for the rest of the session.
-    struct Release { ~Release() { files_building().store(false); } } release;
+    struct Release { ~Release() { files_building().lower(); } } release;
 
     // Speculative: the `@` picker may never open, so this must lose every
     // race against real work (see the header).

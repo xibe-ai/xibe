@@ -17,7 +17,6 @@
 #include "xibe/util/lock_levels.hpp"
 
 #include <chrono>
-#include <atomic>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -314,7 +313,7 @@ std::expected<CopilotToken, OAuthError> exchange(const GithubToken& gh) {
     return *tok;
 }
 
-std::atomic<bool> g_force_refresh{false};
+maya::flag g_force_refresh;
 
 } // namespace
 
@@ -400,7 +399,7 @@ bool signed_in() {
     return in;
 }
 
-void invalidate_cached_token() { g_force_refresh.store(true); }
+void invalidate_cached_token() { g_force_refresh.raise(); }
 
 // ── Per-account model-support learning ─────────────────────────────────
 namespace {
@@ -546,7 +545,7 @@ std::optional<CopilotToken> fresh_token_locked(const maya::held<locks::auth_refr
     auto loaded = store().with(h, [](CredsFile&) { return load_unlocked(); });
     if (!loaded || loaded->github.access_token.empty()) return std::nullopt;
 
-    const bool force = g_force_refresh.exchange(false);
+    const bool force = g_force_refresh.take();
     if (!force && loaded->proxy.valid()
         && !loaded->proxy.expired(/*skew_ms=*/5 * 60 * 1000))
         return loaded->proxy;

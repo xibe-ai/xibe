@@ -117,12 +117,12 @@ bool overlap(std::string_view a, std::string_view b) noexcept {
 Hold::Hold(const maya::unlocked& cap, std::vector<std::string> lanes, const CallContext& ctx)
     : cap_(cap), lanes_(std::move(lanes)) {
     if (lanes_.empty()) return;
-    // Short slices so a cancel reaches a queued call: the holder is another
-    // tool call, normally milliseconds of disk work, so real waits are short.
+    // Woken by the lane coming free or by the call's cancel, whichever is first.
+    const auto stop = ctx.merged_stop();
     for (;;) {
         if (ctx.cancelled()) return;   // held() stays false
-        auto [claimed, waited_out] = table().wait_with_for(cap_,
-            std::chrono::milliseconds(100),
+        auto [claimed, waited_out] = table().wait_with_for(cap_, stop->get_token(),
+            std::chrono::hours(1),
             [](const Table& t, const std::vector<std::string>& want) {
                 for (const auto& w : want)
                     for (const auto& b : t.busy)
@@ -130,8 +130,8 @@ Hold::Hold(const maya::unlocked& cap, std::vector<std::string> lanes, const Call
                 return true;
             },
             [](Table& t, const std::vector<std::string>& want) {
-                // Re-check under the lock: the body also runs when the slice
-                // timed out with the predicate still false.
+                // Re-check under the lock: the body also runs when a cancel
+                // ended the wait with the predicate still false.
                 for (const auto& w : want)
                     for (const auto& b : t.busy)
                         if (overlap(w, b)) return false;

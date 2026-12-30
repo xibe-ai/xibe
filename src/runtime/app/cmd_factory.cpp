@@ -2015,8 +2015,8 @@ Cmd launch_stream(Model& m) {
 }
 
 std::uint64_t next_tool_exec_seq() noexcept {
-    static std::atomic<std::uint64_t> seq{0};
-    return seq.fetch_add(1, std::memory_order_relaxed) + 1;   // never 0
+    static maya::id_source seq;
+    return seq.next();   // never 0
 }
 
 std::vector<std::string> commit_trailers_for(const Model& m, const Message& turn) {
@@ -3938,8 +3938,8 @@ Cmd load_thread_async(ThreadId id, std::optional<Thread> prefetched, LogStamp st
 }
 
 std::uint64_t next_codex_login_attempt_id() noexcept {
-    static std::atomic_uint64_t next{0};
-    return next.fetch_add(1, std::memory_order_relaxed) + 1;
+    static maya::id_source ids;
+    return ids.next();
 }
 
 Cmd probe_host_async(std::string spec, std::uint64_t attempt_id) {

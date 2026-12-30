@@ -21,6 +21,7 @@
 #  ifndef NOMINMAX
 #    define NOMINMAX
 #  endif
+#  include <maya/runtime.hpp>   // backoff_for
 #  include <windows.h>
 #  include <fcntl.h>
 #  include <io.h>
@@ -141,7 +142,7 @@ bool publish(const fs::path& tmp, const fs::path& target) {
         const DWORD e = ::GetLastError();
         if ((e != ERROR_SHARING_VIOLATION && e != ERROR_ACCESS_DENIED) || attempt >= 50)
             return false;
-        ::Sleep(static_cast<DWORD>(1 + attempt));
+        (void)maya::backoff_for(std::stop_token{}, std::chrono::milliseconds{1 + attempt});
     }
 #else
     return ::rename(tmp.c_str(), target.c_str()) == 0;

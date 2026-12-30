@@ -31,7 +31,7 @@ runtime/main.cpp: cap_mint atomic
 acp/server.cpp: cap_mint
 # rpc::Peer's destructor joins its tasks. Peer is joins_on_destroy, so no
 # guarded can own one and it is never destroyed inside a lock body.
-rpc/peer.cpp: cap_mint atomic
+rpc/peer.cpp: cap_mint
 # mcp-cpp's CapabilityProvider virtuals (execute/list/read_resource/...):
 # signatures fixed by the library; called from tool bodies and MCP
 # transports. The class holds no jaal lock at all (atomics + snapshots).
@@ -159,17 +159,9 @@ tool/util/sandbox.cpp: atomic
 # The symbol index fans a directory walk across helpers in a maya::scope; the
 # atomic is the shared work cursor they pull file indexes from.
 workspace/symbols.cpp: atomic
-# files.cpp: the atomic is the walk's single-flight latch. The prewarms
-# stop on their task's stop_token.
-workspace/files.cpp: atomic
-# checkpoint.cpp: the atomic is the "repo info is ready" latch that lets
-# the reducer read the cache without blocking.
-workspace/checkpoint.cpp: atomic
 
 # ── Providers: transports and their shared state ─────────────────────────
 provider/chatgpt/responses.cpp: thread_local
-provider/copilot/copilot_oauth.cpp: atomic
-provider/kimi/kimi_oauth.cpp: atomic
 
 # ── MCP and RAG: their own servers and index workers ─────────────────────
 # bridge: the MCP connects moved to pool.submit_isolated, whose future does
@@ -181,9 +173,6 @@ provider/kimi/kimi_oauth.cpp: atomic
 # connect step, mcp_reload) run on workers and never inside a lock body;
 # its waits are maya::atomic_wait / job_result, so a lie aborts there.
 mcp/bridge.cpp: atomic cap_mint
-# http_server: POST workers are a util::WorkerGroup and the session is
-# maya::guarded. The atomic is the liveness flag the provider reads.
-mcp/http_server.cpp: atomic
 # rag/adapter: the warm worker is a util::WorkerGroup; the index and the
 # feedback store are maya::guarded (the status row uses try_read so a frame
 # never waits on a rebuild). atomic is the warming gate and the stop flag.
@@ -193,9 +182,6 @@ rag/adapter.cpp: atomic cap_mint
 util/logx.cpp: atomic
 
 # ── The runtime ──────────────────────────────────────────────────────────
-# next_tool_exec_seq(): a static atomic counter minted per dispatch, echoed by
-# the worker so the reducer can drop stale results from a superseded turn.
-runtime/app/cmd_factory.cpp: atomic
 # run_cli: the signal watcher and the run share one co_owned<Watch>; its
 # flags are atomics because co_owned requires Sync (no plain writable field).
 runtime/run_cli.cpp: atomic
@@ -237,7 +223,6 @@ runtime/run_cli.cpp: atomic
 # not nest another lock), so a guarded<T> would either be unreachable or
 # put a capability on half the program. Each has its reasoning in place.
 #   io/http.cpp: the connection-pool slot state (CAS-claimed, see above).
-#   rpc/peer.cpp: the cancel flag a stop_callback raises from any thread.
 #   persistence.cpp: random_hex_id's seeded counter (every layer mints ids).
 # Also cap_mint for ~AsyncWriter: a static destructor stops the drain worker
 # if no exit path flushed it (otherwise the worker waits forever and

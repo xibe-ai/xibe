@@ -12,7 +12,6 @@
 #include "xibe/version.hpp"
 #include "xibe/util/lock_levels.hpp"
 
-#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <fstream>
@@ -272,7 +271,7 @@ bool save_unlocked(const KimiToken& t) {
                                       .mode = 0600});
 }
 
-std::atomic<bool> g_force_refresh{false};
+maya::flag g_force_refresh;
 
 // ── Wire parsing ─────────────────────────────────────────────────────────────
 std::optional<KimiToken> parse_token_body(std::string_view body, std::int64_t now_ms) {
@@ -448,7 +447,7 @@ bool signed_in() {
     return in;
 }
 
-void invalidate_cached_token() { g_force_refresh.store(true); }
+void invalidate_cached_token() { g_force_refresh.raise(); }
 
 std::optional<KimiToken>
 parse_token_response(std::string_view json_body, std::int64_t now_ms) {
@@ -512,7 +511,7 @@ std::optional<KimiToken> fresh_token_locked(const maya::held<locks::auth_refresh
     auto cur = load_token(h);
     if (!cur) return std::nullopt;
 
-    const bool force = g_force_refresh.exchange(false);
+    const bool force = g_force_refresh.take();
     if (!force && !cur->expired(30'000)) return cur;
 
     return persistence::with_shared_file(h, persistence::cred_lane(creds_path()), creds_path(),

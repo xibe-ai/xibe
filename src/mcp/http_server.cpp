@@ -40,7 +40,6 @@
 #include "xibe/mcp/connection.hpp"
 #include "xibe/rpc/peer.hpp"
 
-#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <memory>
@@ -107,7 +106,7 @@ struct Conn {
     }
 
     void fail_request(const maya::unlocked& cap, const std::string& frame, std::string_view reason) noexcept {
-        alive_.store(false, std::memory_order_release);
+        alive_.lower();
         util::dbglog("mcp.http_transport.worker", reason);
         try {
             const auto parsed = json::parse(frame);
@@ -264,7 +263,7 @@ struct Conn {
             // Transport failure. If a response was expected, synthesise a
             // JSON-RPC error so the waiting future resolves instead of hanging
             // until the engine's deadline.
-            alive_.store(false, std::memory_order_release);
+            alive_.lower();
             if (expects_response) {
                 json err = {
                     {"jsonrpc", "2.0"},
@@ -411,7 +410,7 @@ struct Conn {
     struct Session { std::string id; std::string protocol_version; };
     // Replaced whole, read on every POST: a snapshot, no lock.
     maya::snapshot<Session>         session_;
-    std::atomic<bool>               alive_{true};
+    maya::flag                      alive_{true};
     // One token for the transport's life: stop() cancels every POST in flight.
     const http::CancelTokenPtr      cancel_ = std::make_shared<http::CancelToken>();
 };
@@ -444,7 +443,7 @@ public:
     }
 
     [[nodiscard]] bool alive() const noexcept {
-        return (*conn_)->alive_.load(std::memory_order_acquire);
+        return (*conn_)->alive_.up();
     }
 
     void stop(const maya::unlocked& cap) {
@@ -452,7 +451,7 @@ public:
         // posts under the pool's own lock. alive_ is the plain liveness flag
         // the provider reads.
         auto& c = **conn_;
-        c.alive_.store(false, std::memory_order_release);
+        c.alive_.lower();
         c.cancel_->cancel();
         // Hard barrier: when this returns no POST worker is running.
         workers_.stop(cap);
