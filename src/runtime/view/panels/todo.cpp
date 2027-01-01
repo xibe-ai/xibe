@@ -18,8 +18,8 @@ Element todo_panel(const Model& m) {
     cfg.viewport_h = panel_viewport_h();
     cfg.scroll     = &m.ui.todo_scroll;
     // No selection cursor in the todo modal — read-only. Pass -1
-    // so the auto-scroll-to-selection is a no-op and the user's
-    // manual scroll position is fully respected.
+    // so the auto-scroll-to-selection is a no-op and the offset
+    // TodoScroll set is fully respected.
     cfg.selected   = -1;
 
     if (m.ui.todo.items.empty()) {
@@ -53,7 +53,11 @@ Element todo_panel(const Model& m) {
     }
 
     cfg.footer.push_back(ui::pane::Gap{});
-    cfg.footer.push_back(ui::pane::KeyAction{.key = "Esc", .action = "close", .margin = false});
+    std::vector<Hint> keys;
+    if (std::ssize(m.ui.todo.items) > cfg.viewport_h)   // one row per task
+        keys.push_back({ui::mark::updown, "scroll", 5});   // ↑↓
+    keys.push_back({"Esc", "close", 4});
+    cfg.footer.push_back(key_hints(std::move(keys)));
 
     return Panel{std::move(cfg)}.build();
 }

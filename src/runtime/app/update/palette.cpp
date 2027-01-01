@@ -260,6 +260,11 @@ Cmd todo_update(Model& m, msg::TodoMsg tm) {
     return std::visit(overload{
         [&](OpenTodoModal) -> Cmd {
             m.ui.todo.open = pick::OpenModal{};
+            m.ui.todo_scroll.scroll_to_origin();
+            return Cmd::none();
+        },
+        [&](TodoScroll e) -> Cmd {
+            m.ui.todo_scroll.scroll_by(0, e.delta);   // clamps at both ends
             return Cmd::none();
         },
         [&](CloseTodoModal) -> Cmd {

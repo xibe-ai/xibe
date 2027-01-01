@@ -450,6 +450,8 @@ struct XibeApp {
         //     hash-invisible (the exact forgotten-facet class, found by
         //     this migration).
         visual::mix_any(mix, m.ui.todo);
+        if (ui::pick::is_open(m.ui.todo.open))
+            visual::mix_any(mix, m.ui.todo_scroll);
         //   • the plugins snapshot the settings list projects
         mix(m.ui.plugins_loading ? 1ULL : 0ULL);
         visual::mix_any(mix, m.ui.plugins);

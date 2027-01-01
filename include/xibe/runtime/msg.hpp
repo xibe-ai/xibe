@@ -970,6 +970,8 @@ struct AgentTranscript { std::string id; tools::agent_jobs::Transcript t; };
 // The user wrote to a finished agent and it couldn't be carried on.
 struct AgentResumeFailed { std::string id; std::string why; };
 struct CloseTodoModal {};
+// Scroll the plan by rows; a huge delta settles at the edge (Home/End).
+struct TodoScroll { int delta = +1; };
 
 // ── Smart Mode overlay ───────────────────────────────────────────────────
 // A dedicated config overlay for role-based routing (docs/design/smart-mode.md).
@@ -1815,7 +1817,7 @@ using ForkMsg = std::variant<
     OpenFork, CloseFork, ForkMove, ForkThread, ForkTranscriptWritten>;
 
 using TodoMsg = std::variant<
-    OpenTodoModal, CloseTodoModal>;
+    OpenTodoModal, CloseTodoModal, TodoScroll>;
 
 using AgentsMsg = std::variant<
     OpenAgents, CloseAgents, AgentsMove, AgentsSend, AgentsStop, AgentsBackground, AgentsChanged,

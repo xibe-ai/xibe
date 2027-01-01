@@ -26,6 +26,13 @@
 #include "xibe/runtime/panel/settings/categories.hpp"
 #include "xibe/runtime/composer_attachment.hpp"
 #include "xibe/runtime/app/deps.hpp"
+#include "xibe/runtime/view/helpers.hpp"
+#include "xibe/runtime/view/view.hpp"
+
+#include <maya/core/render_context.hpp>
+#include <maya/render/canvas.hpp>
+#include <maya/render/renderer.hpp>
+#include <maya/style/theme.hpp>
 
 using namespace xibe;
 namespace pn = xibe::ui::panel;
@@ -365,4 +372,78 @@ TEST_CASE("routing: the settings add prompt answers Delete, arrows, Home and End
     REQUIRE(press(m, special(maya::SpecialKey::Delete)));   // at end: no-op
     CHECK(list()->input == "bc");
     CHECK(list()->input_active);
+}
+
+// #175: a plan taller than its panel drew a scrollbar no key could move, and
+// the arrows walked the prompt history behind it. Drawn as the whole screen,
+// because the paint is what says how far it scrolls.
+TEST_CASE("routing: a long plan scrolls to its last task and back") {
+    install_stub_deps();
+    using maya::SpecialKey;
+    const auto screen = [](const Model& m, int w) {
+        maya::RenderContext ctx{w, 30, maya::render_generation(), /*auto_height=*/true};
+        maya::RenderContextGuard guard(ctx);
+        maya::StylePool pool;
+        maya::Canvas canvas(w, 30, &pool);
+        canvas.clear();
+        maya::render_tree(ui::view(m), canvas, pool, maya::theme::native, true);
+        std::string out;
+        for (int y = 0; y <= canvas.max_content_row(); ++y) {
+            for (int x = 0; x < w; ++x)
+                if (const char32_t ch = canvas.get(x, y).character) out += ui::utf8_encode(ch);
+            out += '\n';
+        }
+        return out;
+    };
+    const auto has = [](const std::string& s, std::string_view n) {
+        return s.find(n) != std::string::npos;
+    };
+
+    for (const int w : {50, 80, 200}) {
+        CAPTURE(w);
+        Model m;
+        Message said;
+        said.role = Role::User;
+        said.text = "earlier prompt";
+        m.d.current.messages.push_back(said);
+        for (int i = 0; i < 40; ++i)
+            m.ui.todo.items.push_back({"task " + std::to_string(i) + " and what it is about, at length",
+                                       TodoStatus::Pending});
+        m = app::update(std::move(m), Msg{OpenTodoModal{}}).first;
+        auto s = screen(m, w);
+        CHECK(has(s, "task 0 "));
+        CHECK_FALSE(has(s, "task 39 "));
+        CHECK(has(s, "scroll"));
+
+        REQUIRE(press(m, special(SpecialKey::Down)));
+        CHECK(m.ui.todo_scroll.y == 1);
+        CHECK(m.ui.composer.text.empty());   // not the prompt history
+        REQUIRE(press(m, special(SpecialKey::PageDown)));
+        CHECK(m.ui.todo_scroll.y == 11);
+
+        REQUIRE(press(m, special(SpecialKey::End)));
+        s = screen(m, w);
+        CHECK(has(s, "task 39 "));
+        CHECK(m.ui.todo_scroll.at_bottom());
+
+        REQUIRE(press(m, special(SpecialKey::Home)));
+        CHECK(has(screen(m, w), "task 0 "));
+
+        // With a draft the arrows still scroll; Home/End are the caret's.
+        m.ui.composer.text   = "draft";
+        m.ui.composer.cursor = 5;
+        REQUIRE(press(m, special(SpecialKey::Down)));
+        CHECK(m.ui.todo_scroll.y == 1);
+        REQUIRE(press(m, special(SpecialKey::Home)));
+        CHECK(m.ui.composer.cursor == 0);
+        CHECK(m.ui.todo_scroll.y == 1);
+    }
+
+    // A plan that fits leaves every key to the composer.
+    Model m;
+    m.ui.todo.items.push_back({"only one", TodoStatus::Pending});
+    m = app::update(std::move(m), Msg{OpenTodoModal{}}).first;
+    CHECK_FALSE(has(screen(m, 80), "scroll"));
+    const auto down = route(m, special(SpecialKey::Down));
+    CHECK_FALSE((down && std::holds_alternative<msg::TodoMsg>(*down)));
 }

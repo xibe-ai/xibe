@@ -301,6 +301,10 @@ const std::vector<Axis>& visual_axes() {
         {"todo modal opens", [](Model& m) {
             m.ui.todo.open = xibe::ui::pick::OpenModal{};
         }},
+        {"todo modal scroll", [](Model& m) {
+            m.ui.todo.open = xibe::ui::pick::OpenModal{};
+            m.ui.todo_scroll.y = 5;
+        }},
         {"tool viewer opens", [](Model& m) {
             m.ui.panel.descend(pn::ToolOutput{{{}, 0, false}});
         }},

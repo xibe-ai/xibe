@@ -957,12 +957,20 @@ std::optional<Msg> on_diff_review(const KeyEvent& ev) {
     return std::nullopt;
 }
 
-// Todo modal is AMBIENT: it only claims Esc + its ^T toggle; every other
-// key falls through to on_global via the dispatcher's todo arm.
-std::optional<Msg> on_todo_modal(const KeyEvent& ev) {
+// Todo modal is AMBIENT: it claims Esc, its ^T toggle and, while the plan is
+// taller than the panel, the scroll keys (#175). Every other key falls
+// through to on_global via the dispatcher's todo arm. Home/End stay the
+// caret's while there is a draft to move it in.
+std::optional<Msg> on_todo_modal(const Model& m, const KeyEvent& ev) {
     nav::NavSpec s;
     s.close = [] { return Msg{CloseTodoModal{}}; };
     s.toggle_close_chord = U't';
+    const auto* sk = std::get_if<SpecialKey>(&ev.key);
+    const bool caret_key = sk && (*sk == SpecialKey::Home || *sk == SpecialKey::End)
+                        && !m.ui.composer.text.empty();
+    if (m.ui.todo_scroll.max_y > 0 && !caret_key
+        && !ev.mods.ctrl && !ev.mods.alt && !ev.mods.shift)
+        s.move = [](int d) { return Msg{TodoScroll{d}}; };
     return nav::translate(s, ev);
 }
 
@@ -1656,7 +1664,7 @@ std::optional<Msg> on_key(const Model& m, const KeyEvent& ev) {
                                            return Msg{SandboxListKey{a}};
                                        });
                     case OK::DiffReview:     return on_diff_review(ev);
-                    case OK::Todo:           return on_todo_modal(ev);
+                    case OK::Todo:           return on_todo_modal(m, ev);
                     case OK::Agents:         return on_agents_panel(ev);
                     case OK::None:           break;
                 }

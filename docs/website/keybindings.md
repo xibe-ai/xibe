@@ -39,7 +39,7 @@ These work from the main screen.
 | [[Ctrl+Tab]] | Swap back to the previous model you used (works across providers) |
 | [[Ctrl+P]] | Provider picker (add or switch backends, hosts, accounts) |
 | [[Ctrl+S]] | Smart Mode overlay (routing + learning) |
-| [[Ctrl+T]] | Todo / plan view |
+| [[Ctrl+T]] | Todo / plan view. [[↑]] / [[↓]] and [[PgUp]] / [[PgDn]] scroll a long plan |
 | [[Ctrl+D]] | [Background](/docs/background): every subagent and command at work, grouped by whether the turn is waiting on it, it runs in the background, or it has finished. Watch one, go inside a subagent, or stop either |
 | [[Ctrl+G]] | Run a code block from the newest reply on your real terminal |
 | [[Ctrl+R]] | [Review pending diffs](clip:diff-review) |
