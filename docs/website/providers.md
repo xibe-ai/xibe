@@ -235,9 +235,11 @@ These hosted gateways work through the custom-host path as is. Type the spec int
 | Endpoint | Spec | Key | Example model |
 |---|---|---|---|
 | [Requesty](https://docs.requesty.ai) | `https://router.requesty.ai/v1` (EU: `https://router.eu.requesty.ai/v1`) | [app.requesty.ai](https://app.requesty.ai) | `openai/gpt-4o-mini` |
+| [MartLLM](https://martllm.com/docs?ref=agent:xibe) | `https://api.martllm.com/v1` | [martllm.com/dashboard/keys](https://martllm.com/signup?ref=agent:xibe&next=/dashboard/keys) | `deepseek/deepseek-v4-pro` |
 
 ```bash
 xibe --provider https://router.requesty.ai/v1 -k <key> -m openai/gpt-4o-mini
+xibe --provider https://api.martllm.com/v1 -k <key> -m deepseek/deepseek-v4-pro
 ```
 
 ## 1M-context models
