@@ -4,6 +4,8 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
 
 ## [Unreleased]
 
+## [0.9.89] - 2027-01-02
+
 ### Fixed
 - **A long plan scrolls.** The plan view (`^T`) showed a scrollbar but no key
   moved it. `↑` / `↓`, `PgUp` / `PgDn` and `Home` / `End` do now.
