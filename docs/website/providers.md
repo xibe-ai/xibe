@@ -236,10 +236,12 @@ These hosted gateways work through the custom-host path as is. Type the spec int
 |---|---|---|---|
 | [Requesty](https://docs.requesty.ai) | `https://router.requesty.ai/v1` (EU: `https://router.eu.requesty.ai/v1`) | [app.requesty.ai](https://app.requesty.ai) | `openai/gpt-4o-mini` |
 | [MartLLM](https://martllm.com/docs?ref=agent:xibe) | `https://api.martllm.com/v1` | [martllm.com/dashboard/keys](https://martllm.com/signup?ref=agent:xibe&next=/dashboard/keys) | `deepseek/deepseek-v4-pro` |
+| [Infer](https://infer.flow7.org/docs) | `https://infer.flow7.org/v1` | [infer.flow7.org/app#/keys](https://infer.flow7.org/app#/keys) | `infer/claude-sonnet-5-6:low-cost` |
 
 ```bash
 xibe --provider https://router.requesty.ai/v1 -k <key> -m openai/gpt-4o-mini
 xibe --provider https://api.martllm.com/v1 -k <key> -m deepseek/deepseek-v4-pro
+xibe --provider https://infer.flow7.org/v1 -k <key> -m infer/claude-sonnet-5-6:low-cost
 ```
 
 ## 1M-context models
