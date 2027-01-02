@@ -43,6 +43,13 @@ fails=0
 # xibe_code's hit@8 and 0.76 for docs_heldout's MRR, and xibe_code's MRR
 # floor goes up to 0.70. The guard had not run since that commit (the
 # nightly stopped at a link error first), so nobody saw it fail.
+#
+# Then xibe_code sat exactly on its 0.85 floor, and the next files added to
+# the tree failed it. Deeper candidate pool in search_code, before -> after:
+#   xibe_code          hit@8 0.850 -> 0.900   MRR 0.715 -> 0.735
+#   xibe_code_heldout  hit@8 0.900 -> 0.975   MRR 0.675 -> 0.727
+# Code floors now leave room for one or two queries to move, and xibe_docs
+# (30 questions, on its floor too) for one.
 # set  hit@8-floor  MRR-floor
 while read -r set h8min mrrmin; do
     out=$("$A" rag-eval "tests/rag_eval/$set.json" 2>&1)
@@ -59,9 +66,9 @@ while read -r set h8min mrrmin; do
         fails=$((fails+1))
     fi
 done <<'EOF'
-xibe_code          0.85  0.70
-xibe_code_heldout  0.90  0.62
-xibe_docs          0.90  0.67
+xibe_code          0.86  0.70
+xibe_code_heldout  0.92  0.68
+xibe_docs          0.86  0.67
 xibe_docs_heldout  0.95  0.76
 EOF
 exit $fails

@@ -184,7 +184,11 @@ struct XibeApp {
     }
     // Stopped from outside: save first. Left to jaal, the run would end before
     // the reducer ran, and the reply on screen would be lost.
-    static Msg on(const Model&, const maya::ClosedEvent&) { return Terminated{128 + 1}; }
+    // Input closed. On Windows that can be a pipe that simply ended, a normal
+    // quit; elsewhere input is always a terminal, so it hung up.
+    static Msg on(const Model&, const maya::ClosedEvent&) {
+        return Terminated{MAYA_OS_WINDOWS ? 0 : 128 + 1};
+    }
     static std::optional<Msg> on(const Model&, const maya::sig& s) {
         switch (s) {
             case maya::sig::interrupt: return Terminated{128 + 2};

@@ -133,6 +133,9 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
   with letters from their provider's name.
 - **Gateways that reuse tool-call ids** no longer have a new result replaced
   by a pointer to an old one in long chats.
+- **`search_code` finds more of what it is asked for in big projects.** It
+  chose its answers from too few candidates, so tests and docs could crowd
+  out the code the question was about.
 
 ## [0.9.89] - 2027-01-02
 

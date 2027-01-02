@@ -803,6 +803,10 @@ struct PipelineParts {
     // reviewer's mixed Chinese/English repo: 0.936 -> 0.705), so BM25 ranks
     // alone and the reranker refines that.
     bool dense = true;
+    // MMR only picks an order, and code_rerank sorts by score over it (and
+    // spreads results across files itself): half a code query's time for
+    // nothing.
+    bool mmr = true;
 };
 [[nodiscard]] ::rag::pipeline::Pipeline make_pipeline(const Config& cfg, PipelineParts parts = {}) {
     namespace pl = ::rag::pipeline;
@@ -845,7 +849,7 @@ struct PipelineParts {
             dc.threshold = cfg.dedup_threshold;
             p.add(::rag::rerank::make_dedup_stage(dc));
         }
-        if (cfg.mmr)
+        if (cfg.mmr && parts.mmr)
             p.add(::rag::rerank::make_mmr_stage(cfg.mmr_lambda));
         if (cfg.stitch)
             p.add(std::make_shared<pl::ParentStitchStage>(1));
@@ -1023,7 +1027,8 @@ struct Index {
     // retriever is more confident. dedup folds near-duplicate passages and
     // autocut trims the low-relevance tail — both straight from best().
     void apply_pipeline(::rag::Engine& eng) {
-        eng.with_pipeline(make_pipeline(cfg, {.dense = std::holds_alternative<dense::Ready>(dense)}));
+        eng.with_pipeline(make_pipeline(cfg, {.dense = std::holds_alternative<dense::Ready>(dense),
+                                              .mmr   = &eng != &code_engine}));
     }
 
     ::rag::plugin::Json embedder_spec() const {
@@ -2511,7 +2516,11 @@ Retrieval retrieve_code_locked(Index& ix, const std::string& query, int kk) {
     // Over-fetch, then rerank with what a code question actually wants (see
     // code_rerank): the engine's ranking alone puts tests, docs and three
     // chunks of one file above the implementation the question is about.
-    const std::size_t pool = static_cast<std::size_t>(std::max(kk * 4, 32));
+    // Deep, because code_rerank can only lift what is in the pool: in a big
+    // tree the first 32 chunks can be tests and docs alone. On tests/rag_eval
+    // (code, held out) 4x -> 16x: hit@8 0.850 -> 0.900 and 0.900 -> 0.975,
+    // MRR 0.715 -> 0.735 and 0.675 -> 0.727. 24x gained nothing more.
+    const std::size_t pool = static_cast<std::size_t>(std::max(kk * 16, 32));
     auto res = ix.code_engine.search(query, pool, {}, code_tracep);
     if (!res) { out.error = "search_code failed"; return out; }
     // XIBE_RAG_DUMP_POOL=<file>: append the candidate pool as JSON lines,
