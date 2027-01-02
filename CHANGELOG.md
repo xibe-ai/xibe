@@ -4,6 +4,8 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
 
 ## [Unreleased]
 
+## [0.9.90] - 2027-01-02
+
 ### Added
 - **CLM code is coloured**, in `clm` code fences and in reads, writes and
   diffs of `.clm` files, with the expressions inside its strings.
