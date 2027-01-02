@@ -22,12 +22,18 @@ bool env_has(std::string_view name) {
     return v != nullptr && *v != '\0';
 }
 
+// AuthStyle::None means "no API key". ChatGPT, Copilot and Kimi have none and
+// still need a sign-in, whose token their transport holds.
+bool needs_no_sign_in(const ProviderDescriptor& p) {
+    return p.is_local || (p.auth == AuthStyle::None && !p.token_in_transport);
+}
+
 } // namespace
 
 bool provider_is_authed(Io io, const ProviderDescriptor& p,
                         const store::Settings& settings) {
     // Local / no-auth backends are always usable.
-    if (p.is_local || p.auth == AuthStyle::None) return true;
+    if (needs_no_sign_in(p)) return true;
 
     // Dispatch on the vault DESCRIPTOR (which store family this provider
     // uses) but answer the SettingsKey question from the INJECTED settings —
@@ -65,7 +71,7 @@ bool provider_is_authed(Io io, std::string_view id, const store::Settings& setti
 
 AuthSource auth_source(Io io, const ProviderDescriptor& p,
                        const store::Settings& settings) {
-    if (p.is_local || p.auth == AuthStyle::None) return AuthSource::Local;
+    if (needs_no_sign_in(p)) return AuthSource::Local;
     // Same dispatch discipline as provider_is_authed: vault kind selects
     // the store family; SettingsKey answers come from the INJECTED settings.
     switch (auth::vault::of(p.id).kind) {
@@ -94,7 +100,7 @@ AuthSource auth_source(Io io, const ProviderDescriptor& p,
 AuthSource auth_source(const ProviderDescriptor& p,
                        const store::Settings& settings,
                        const auth::AuthView& view) {
-    if (p.is_local || p.auth == AuthStyle::None) return AuthSource::Local;
+    if (needs_no_sign_in(p)) return AuthSource::Local;
     const std::string id{p.id};
     switch (auth::vault::of(p.id).kind) {
         case auth::vault::Kind::AnthropicFile:
@@ -133,7 +139,7 @@ bool signed_in(std::string_view id, const store::Settings& settings,
     // empty key, for a server that needs none) is what makes it usable.
     const ProviderDescriptor* row = preset_for(id);
     if (!row && !id.empty()) return settings.provider_keys.count(pid) != 0;
-    if (row && (row->is_local || row->auth == AuthStyle::None)) return true;
+    if (row && needs_no_sign_in(*row)) return true;
     switch (auth::vault::of(id).kind) {
         case auth::vault::Kind::AnthropicFile:
         case auth::vault::Kind::OAuthFile:

@@ -30,6 +30,7 @@
 #include "xibe/util/callback.hpp"
 #include "xibe/mcp/client.hpp"
 
+#include <set>
 #include <atomic>
 #include <thread>
 
@@ -436,9 +437,16 @@ void Connection::set_on_list_changed(ListChangedFn fn) {
 
 // ── lists ───────────────────────────────────────────────────────────────────
 
+// A server that hands back a cursor it gave before would be asked forever.
+[[nodiscard]] static bool more_pages(const m::Maybe<std::string>& cursor, std::set<std::string>& seen) {
+    constexpr std::size_t kMaxPages = 1000;
+    return cursor && seen.size() < kMaxPages && seen.insert(*cursor).second;
+}
+
 void Connection::refresh_tools(const maya::unlocked& cap, Live& l) const {
     std::vector<m::Tool> all;
     m::Maybe<std::string> cursor;
+    std::set<std::string> seen;
     std::int64_t ttl = 0;
     do {
         m::ListToolsParams p;
@@ -447,7 +455,7 @@ void Connection::refresh_tools(const maya::unlocked& cap, Live& l) const {
         for (auto& t : res.tools) all.push_back(std::move(t));
         cursor = res.nextCursor;
         if (res.ttlMs > 0 && ttl == 0) ttl = res.ttlMs;   // the first page's hint
-    } while (cursor);
+    } while (more_pages(cursor, seen));
     const auto until = ttl > 0 ? Clock::now() + std::chrono::milliseconds(ttl) : Clock::time_point{};
     (void)l.lists.update([](const Lists& s, const std::vector<m::Tool>& t, const Clock::time_point& u) {
         Lists o = s;
@@ -462,21 +470,23 @@ void Connection::refresh_resources(const maya::unlocked& cap, Live& l) const {
     std::vector<m::Resource> res;
     std::vector<m::ResourceTemplate> tpl;
     m::Maybe<std::string> cursor;
+    std::set<std::string> seen;
     do {
         m::ListResourcesParams p; p.cursor = cursor;
         auto r = take(l.peer->call<m::to_server::ListResources>(cap, p));
         for (auto& x : r.resources) res.push_back(std::move(x));
         cursor = r.nextCursor;
-    } while (cursor);
+    } while (more_pages(cursor, seen));
     // Templates are optional: a server without them answers MethodNotFound.
     best_effort("mcp.list.resource_templates", origin_, [&] {
         cursor = m::Nothing;
+        seen.clear();
         do {
             m::ListResourceTemplatesParams p; p.cursor = cursor;
             auto r = take(l.peer->call<m::to_server::ListResourceTemplates>(cap, p));
             for (auto& x : r.resourceTemplates) tpl.push_back(std::move(x));
             cursor = r.nextCursor;
-        } while (cursor);
+        } while (more_pages(cursor, seen));
     });
     (void)l.lists.update([](const Lists& s, const std::vector<m::Resource>& r,
                             const std::vector<m::ResourceTemplate>& t) {
@@ -491,12 +501,13 @@ void Connection::refresh_resources(const maya::unlocked& cap, Live& l) const {
 void Connection::refresh_prompts(const maya::unlocked& cap, Live& l) const {
     std::vector<m::Prompt> all;
     m::Maybe<std::string> cursor;
+    std::set<std::string> seen;
     do {
         m::ListPromptsParams p; p.cursor = cursor;
         auto r = take(l.peer->call<m::to_server::ListPrompts>(cap, p));
         for (auto& x : r.prompts) all.push_back(std::move(x));
         cursor = r.nextCursor;
-    } while (cursor);
+    } while (more_pages(cursor, seen));
     (void)l.lists.update([](const Lists& s, const std::vector<m::Prompt>& p) {
         Lists o = s;
         o.prompts = p;

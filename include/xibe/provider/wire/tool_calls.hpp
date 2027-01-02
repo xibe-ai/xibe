@@ -49,10 +49,13 @@
 // fixture. Here it is a value type with no I/O, so a case from a bug report
 // is four lines of test.
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <format>
 #include <optional>
+#include <random>
 #include <ranges>
 #include <string>
 #include <string_view>
@@ -92,6 +95,13 @@ struct Call {
 // The result of attributing one chunk: which call it belongs to, and
 // whether that call is NEW (the caller must announce it) or an existing one
 // being continued.
+// A tag for the ids we mint for calls a server sent without one: unique per
+// request, so "the first call" of two requests never shares an id.
+[[nodiscard]] inline std::string mint_tag() {
+    std::random_device rd;
+    return std::format("{:08x}{:08x}", rd(), rd());
+}
+
 struct Attribution {
     std::size_t call;        // index into calls()
     bool        is_new;      // a call was created for this chunk
@@ -150,6 +160,10 @@ public:
     }
     [[nodiscard]] std::size_t size()  const noexcept { return calls_.size(); }
     [[nodiscard]] bool        empty() const noexcept { return calls_.empty(); }
+    // Is a call still waiting for its end (for an identity question, not a pick)?
+    [[nodiscard]] bool any_open() const noexcept {
+        return std::ranges::any_of(calls_, [](const Call& c) { return !c.ended; });
+    }
 
     // The call an Attribution names. Takes the handle attribute() returned,
     // so there is no spelling of this that picks a call without having first

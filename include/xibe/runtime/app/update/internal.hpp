@@ -80,6 +80,8 @@ bool guard_truncated_tool_args(ToolUse& tc,
                                std::chrono::steady_clock::time_point now);
 nlohmann::json salvage_args(const ToolUse& tc);
 Cmd finalize_turn(Model& m, StopReason stop_reason = StopReason::Unspecified);
+void seal_thinking(Model& m, std::chrono::steady_clock::time_point now);
+void settle_interrupted(Model& m);
 // After a finished turn: ask for a chat title if the thread needs one.
 Cmd maybe_auto_title(Model& m);
 // `/goal` (update/goal.cpp). goal_command runs `/goal <args>`;
@@ -182,6 +184,24 @@ inline void abandon_turn(Model& m) {
 }
 
 Cmd            submit_message(Model& m);
+// Submit `msg` as the user would, leaving alone what they are typing (text,
+// chips, cursor, undo, a queued message open for editing). A submit that was
+// refused (no model picked, a thread loading) leaves the message in `refused`.
+[[nodiscard]] Cmd submit_aside(Model& m, ComposerState::QueuedMessage msg,
+                               std::optional<ComposerState::QueuedMessage>* refused = nullptr);
+// How long the typing has to pause before a question takes y/n/a.
+inline constexpr std::chrono::milliseconds kPromptPause{700};
+// Send the message at the head of the queue: the one way a queue drains.
+[[nodiscard]] Cmd submit_next_queued(Model& m);
+// The turn stopped abnormally (an error, a hook, a loop breaker): hand what was
+// queued back to the composer, as Esc does, rather than leave it to go out
+// after whatever is typed next.
+[[nodiscard]] Cmd recall_queue(Model& m);
+// Alt+â/â edits a queued message in the composer. Put the edit back in its
+// place (an emptied one is removed) and bring back the draft it set aside.
+void leave_queue_peek(ComposerState& c);
+// `was`, at `index`, is leaving the queue: keep an open peek on its message.
+void queue_item_gone(ComposerState& c, int index, const ComposerState::QueuedMessage& was);
 // A queued/drained composer payload as the User message the wire gets:
 // image bytes lifted onto `images`, `/skill` activation spliced in. The one
 // builder behind a submit and a steer, so the two can never send different
@@ -212,6 +232,8 @@ bool           deliver_agent_reports(Model& m);
 // the leftover Attachment body is EMPTY) into the next thread's first
 // submit, which serialized an empty image block and 400'd the request.
 void           reset_composer_draft(ComposerState& c);
+// The same without the queue.
+void           clear_draft(ComposerState& c);
 
 // Canonical id of the currently-active provider ("anthropic" for the
 // Claude path, else the OpenAI endpoint label — "openai" / "ollama" / …).

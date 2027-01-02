@@ -23,6 +23,7 @@
 // xibe picks it up within a day, no release needed. Failures are silent
 // (a metadata refresh must never surface as an error).
 
+#include <stop_token>
 #include <string>
 #include <string_view>
 
@@ -32,12 +33,13 @@ namespace xibe::modelsdev {
 
 // Load the cached snapshot from disk (if any) into the catalog registries.
 // Cheap; call at startup before the first render.
-void load_cached();
+// Registers nothing once `stop` is requested.
+void load_cached(const std::stop_token& stop = {});
 
 // Fetch a fresh snapshot if the cache is older than ~24h, then (re)load it.
 // Blocking — run on a background worker (Cmd::task). Returns the number of
-// models registered (0 on any failure).
-int refresh();
+// models registered (0 on any failure, and once `stop` is requested).
+int refresh(const std::stop_token& stop = {});
 
 // Run load_cached() + refresh() on an owned thread after a short delay, so a
 // process that exits at once (pipe-EOF smoke test, --version) never starts the
@@ -56,5 +58,5 @@ namespace xibe::modelsdev {
 // Parse an api.json document into `out` without publishing it. For tests:
 // lets the parsed facts be compared without touching the global registries.
 // Returns models registered.
-int parse_into(std::string_view body, CatalogBatch& out);
+int parse_into(std::string_view body, CatalogBatch& out, const std::stop_token& stop = {});
 } // namespace xibe::modelsdev

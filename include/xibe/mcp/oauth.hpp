@@ -41,6 +41,7 @@ struct StoredToken {
     std::string  refresh_token;
     std::string  issuer;            // AS that minted it (replay guard)
     std::string  resource;          // aud
+    std::string  endpoint;          // the server URL signed in to (empty: older file)
     std::string  client_id;         // for refresh
     std::int64_t expires_at_ms = 0; // 0 ⇒ no expiry known
 
@@ -78,8 +79,12 @@ struct LoginResult {
 // that's within the expiry skew. std::nullopt if no token is stored (caller
 // proceeds unauthenticated) or a refresh failed with no usable stale token.
 // Refreshes run one at a time on the auth_refresh lane.
+//
+// `url` is where the header is about to be sent. The token goes only to the
+// origin the user signed in to, whatever a config calls that server.
 [[nodiscard]] std::optional<std::string> bearer_for(const locks::below_auth_refresh& cap,
-                                                    const std::string& server_name);
+                                                    const std::string& server_name,
+                                                    const std::string& url);
 
 // Remove a stored token. Returns true if a file was removed or none existed.
 bool logout(const std::string& server_name);

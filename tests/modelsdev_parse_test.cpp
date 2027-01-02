@@ -134,6 +134,16 @@ TEST_CASE("modelsdev parse: fixture yields the expected facts") {
         CHECK_MESSAGE(std::find(facts.begin(), facts.end(), w) != facts.end(), "missing: " << w);
 }
 
+TEST_CASE("modelsdev parse: a stop ends it and nothing is counted") {
+    // Quitting waits for this parse; 0 is what keeps the half-read batch
+    // from being published.
+    CatalogBatch b;
+    std::stop_source stop;
+    stop.request_stop();
+    CHECK(modelsdev::parse_into(kFixture, b, stop.get_token()) == 0);
+    CHECK(facts_of(b).empty());
+}
+
 TEST_CASE("modelsdev parse: one malformed entry doesn't cost the document") {
     // nlohmann threw on a numeric option "type" (and on a numeric provider
     // "api"), and the catch threw away every model. Now the bad field is

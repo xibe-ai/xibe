@@ -2,6 +2,7 @@
 
 #include "xibe/util/logx.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cctype>
 
@@ -244,6 +245,48 @@ std::string raw_call_wrapper_hint(std::string_view raw) {
         return {};
     return "These arguments look like several tool calls packed into one "
            "(a recipient_name/parameters wrapper). " + std::string{kSendSeparately};
+}
+
+bool ends_in_written_call(std::string_view answer) {
+    while (!answer.empty() && std::isspace(static_cast<unsigned char>(answer.back())))
+        answer.remove_suffix(1);
+    if (answer.empty()) return false;
+    std::size_t fences = 0;
+    for (std::size_t at = 0; at < answer.size();) {
+        const auto nl = answer.find('\n', at);
+        auto line = answer.substr(at, nl == std::string_view::npos ? nl : nl - at);
+        line.remove_prefix(std::min(line.find_first_not_of(" \t"), line.size()));
+        if (line.starts_with("```") || line.starts_with("~~~")) ++fences;
+        if (nl == std::string_view::npos) break;
+        at = nl + 1;
+    }
+    if (fences % 2) return false;
+
+    // An opening tag left hanging.
+    for (std::string_view open : {"<tool call>", "<tool_call>", "<tool_calls>", "<function_calls>"})
+        if (answer.ends_with(open)) return true;
+    // A whole call: how it ends, and what must open it, on a line of its own.
+    struct Form { std::string_view open, close; };
+    static constexpr Form kForms[] = {
+        {"<tool_call>", "</tool_call>"}, {"<tool call>", "</tool call>"},
+        {"<function=", "</function>"},   {"<invoke name=", "</invoke>"},
+        {"<function_calls>", "</function_calls>"},
+        {"[TOOL_CALLS]", "]"}, {"[TOOL_CALLS]", "}"},
+        {"<|tool_calls_section_begin|>", "<|tool_calls_section_end|>"},
+        {"<|tool_call_begin|>", "<|tool_call_end|>"},
+        // DeepSeek's, with its fullwidth bars and U+2581.
+        {"<\uff5ctool\u2581calls\u2581begin\uff5c>", "<\uff5ctool\u2581calls\u2581end\uff5c>"},
+    };
+    for (const auto& f : kForms) {
+        if (!answer.ends_with(f.close)) continue;
+        for (auto at = answer.find(f.open); at != std::string_view::npos;
+             at = answer.find(f.open, at + 1)) {
+            const auto before = answer.substr(0, at);
+            const auto last = before.find_last_not_of(" \t");
+            if (last == std::string_view::npos || before[last] == '\n') return true;
+        }
+    }
+    return false;
 }
 
 } // namespace xibe::tools::util

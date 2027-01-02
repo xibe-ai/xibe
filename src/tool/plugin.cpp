@@ -10,6 +10,7 @@
 #include "xibe/config/inventory.hpp"   // kMcpApprovals — the one name
 #include "xibe/io/shared_file.hpp"
 
+#include "xibe/util/json_get.hpp"
 #include "xibe/util/sendable.hpp"  // json is Sendable
 
 #include <nlohmann/json.hpp>
@@ -86,21 +87,11 @@ struct Loaded {
     return out;
 }
 
-// A SYMLINKed mcp.json (a dotfiles repo) is written through to its target, so
-// the rename replaces the real file and the link survives.
-[[nodiscard]] fs::path write_target(const fs::path& path) {
-    std::error_code ec;
-    if (fs::is_symlink(path, ec)) {
-        auto real = fs::weakly_canonical(path, ec);
-        if (!ec && !real.empty()) return real;
-    }
-    return path;
-}
-
 [[nodiscard]] bool store(const fs::path& path, const json& doc) {
     return persistence::detail::write_in_section(
-        write_target(path).string(), doc.dump(2) + '\n',
-        {.durability = persistence::Durability::Durable, .keep_mode = true});
+        path.string(), doc.dump(2) + '\n',
+        {.durability = persistence::Durability::Durable, .keep_mode = true,
+         .follow_link = true});
 }
 
 // The servers object key: honour an existing "servers" spelling (the
@@ -139,7 +130,7 @@ constexpr std::string_view kMcpApprovalsLeaf =
     if (!fs::is_regular_file(cfg, ec)) return {};
     auto bytes = persistence::read_file(io, cfg);
     if (!bytes) return {};
-    return scope::content_hash(*bytes);
+    return scope::project_approval(scope::content_hash(*bytes));
 }
 }  // namespace
 
@@ -180,8 +171,8 @@ std::string server_spec_hash(const std::string& command,
 // point.
 std::string server_spec_hash(const nlohmann::json& entry) {
     if (!entry.is_object()) return {};
-    const std::string command = entry.value("command", std::string{});
-    const std::string url = entry.value("url", std::string{});
+    const std::string command = ::xibe::util::json_or(entry, "command", std::string{});
+    const std::string url = ::xibe::util::json_or(entry, "url", std::string{});
     if (command.empty() && url.empty()) return {};
     std::vector<std::string> args;
     if (entry.contains("args") && entry["args"].is_array())
@@ -232,7 +223,7 @@ bool is_server_trusted(Io io, const fs::path& path, const std::string& name) {
     // Blanket grants first: the env opt-in, then a whole-file approval — both
     // keep working, so nothing that trusted a config before regresses.
     if (is_project_config_trusted(io)) return true;
-    const std::string h = server_hash_from_file(path, name);
+    const std::string h = scope::project_approval(server_hash_from_file(path, name));
     if (h.empty()) return false;   // http/no-command server — not gated here
     return scope::load_approvals(kMcpApprovalsLeaf).approved(h);
 }
@@ -247,7 +238,7 @@ bool approve_project_config(Io io, const lock_levels::below_file_lane& cap) {
 
 bool approve_server(Io io, const lock_levels::below_file_lane& cap, const fs::path& path,
                     const std::string& name) {
-    const std::string h = server_hash_from_file(path, name);
+    const std::string h = scope::project_approval(server_hash_from_file(path, name));
     if (h.empty()) return false;   // nothing spawnable to vouch for
     scope::Approvals a;
     a.approve(h);
@@ -266,7 +257,7 @@ template <class F, class... Args>
 EditResult mutate(const lock_levels::below_file_lane& cap, const fs::path& path, Need need, F edit,
                   Args... args) {
     (void)edit;   // captureless: called as F{} inside the lock
-    return persistence::with_shared_file(cap, mutations(), write_target(path),
+    return persistence::with_shared_file(cap, mutations(), persistence::through_links(path),
         [](const maya::held<lock_levels::file_lane>&, persistence::Held, std::string p, Need n,
            Args... a) {
             const fs::path target{p};
@@ -388,8 +379,8 @@ std::vector<ServerSpec> list_servers(const fs::path& path) {
         ServerSpec s;
         s.name = name;
         if (entry.is_object()) {
-            s.command = entry.value("command", std::string{});
-            s.url     = entry.value("url", std::string{});
+            s.command = ::xibe::util::json_or(entry, "command", std::string{});
+            s.url     = ::xibe::util::json_or(entry, "url", std::string{});
             if (entry.contains("args") && entry["args"].is_array())
                 for (const auto& a : entry["args"])
                     if (a.is_string()) s.args.push_back(a.get<std::string>());

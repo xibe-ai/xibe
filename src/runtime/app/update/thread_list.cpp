@@ -73,6 +73,18 @@ void remember_leaving(Model& m) {
     ++m.d.threads_rev;
 }
 
+// Another thread is about to take this one's place. A turn still running is
+// stopped as Esc stops it, so the partial answer is kept and every call has
+// an end; then the thread is saved. A prompt whose turn was cancelled or
+// failed was never saved before this, so it was lost.
+[[nodiscard]] Cmd leave_thread(Model& m) {
+    Cmd stop = m.s.is_idle() ? Cmd::none() : stream_update(m, CancelStream{});
+    if (m.d.current.messages.empty()) return stop;
+    Cmd save = save_current_whole(m);
+    remember_leaving(m);
+    return Cmd::batch(std::move(stop), std::move(save));
+}
+
 // The session behind an imported thread: does its file look changed since?
 // Compared against the last scan, not the disk, so the reducer stays pure.
 [[nodiscard]] bool session_moved_on(const Model& m, const Thread& t) {
@@ -527,48 +539,10 @@ Cmd thread_list_update(Model& m, msg::ThreadListMsg tm) {
                     std::max(0, static_cast<int>(m.ui.peek_cache.front().turns.size()) - 1));
             return Cmd::none();
         },
-        // ── Model swap: commit overflow before swapping ──────────────
-        //
-        // ThreadListSelect and NewThread replace m.d.current wholesale.
-        // Before the swap we dispatch Cmd::commit_scrollback_overflow()
-        // — NOT force_redraw (see history below).
-        //
-        // Why commit-overflow is required:
-        //   maya's inline diff treats rows [0, prev_rows - term_h) as
-        //   committed scrollback ("updatable_start" in serialize.cpp).
-        //   When the old thread overflowed (prev_rows > term_h) those
-        //   rows are skipped by the diff scan and per-row emit. After
-        //   a wholesale model swap the new thread's canvas rows at
-        //   those Y positions are entirely different content — but
-        //   the diff still considers them "scrollback, untouchable"
-        //   and never emits them. Result: visible seam mid-viewport
-        //   where the wire still holds old-thread bytes against the
-        //   new-thread canvas, manifesting as two unrelated text
-        //   fragments on adjacent rows.
-        //
-        //   commit_scrollback_overflow() calls into maya's
-        //   commit_inline_overflow which advances prev_cells by
-        //   max(0, prev_rows - term_h) rows. After it runs,
-        //   prev_rows ≤ term_h, updatable_start drops to 0, and the
-        //   diff scans the full common range — every visible row
-        //   gets correctly emitted against the new thread.
-        //
-        //   The rows that scroll out of prev_cells are bytes the
-        //   terminal already committed to its native scrollback
-        //   anyway (they were emitted via bottom-edge \r\n's during
-        //   streaming). commit just acknowledges that fact — zero
-        //   wire effect.
-        //
-        // Why NOT force_redraw:
-        //   cmd::force_redraw demotes Synced → Stale, routing the
-        //   next render through compose case (B). Case (B)'s
-        //   scroll-to-fit branch (scroll_n > 0) emits \n at the
-        //   viewport bottom when the new frame is taller than the
-        //   old cursor's offset from viewport top — each \n there
-        //   scrolls a row of whatever was on screen (old thread
-        //   tail + host shell history above it) up into
-        //   terminal-owned scrollback, permanently. History: commit
-        //   8becb88 did exactly that and reverted in 0b24148.
+        // Opens the chosen thread. Nothing here touches the frame: the old chat
+        // stays up until ThreadLoaded, which swaps it with swap_content_inline
+        // (never force_redraw: its repaint scrolls old rows into the
+        // terminal's history).
         [&](ThreadListSelect) -> Cmd {
             auto* p = m.ui.panel.get<pn::ThreadList>();
             Cmd cmd = Cmd::none();
@@ -868,9 +842,10 @@ Cmd thread_list_update(Model& m, msg::ThreadListMsg tm) {
             // active-row path does the opposite — it just removed the
             // thread, so it must NOT save). The shared reset below owns
             // everything after this policy decision.
-            Cmd save = m.d.current.messages.empty()
-                         ? Cmd::none() : save_current_whole(m);
-            remember_leaving(m);
+            // First: stopping the turn would deliver what it was holding, and
+            // start a turn on the thread being left.
+            park_pending_notices(m);
+            Cmd save = leave_thread(m);
             auto reset = reset_to_fresh_thread(m);
             return Cmd::batch(std::move(save), std::move(reset));
         },
@@ -1039,6 +1014,7 @@ Cmd thread_list_update(Model& m, msg::ThreadListMsg tm) {
                         tag, dt);
             };
             park_pending_notices(m);   // before the open thread changes
+            Cmd leaving = leave_thread(m);
             m.d.current = std::move(e.thread);
             m.ui.agent_view.reset();   // a subagent view sat on the old thread
             m.d.saved_fps.clear();
@@ -1147,7 +1123,8 @@ Cmd thread_list_update(Model& m, msg::ThreadListMsg tm) {
             // Background subagent reports that landed while this thread
             // wasn't open (#156) were parked for it: they arrive now.
             Cmd parked = deliver_parked_notices(m);
-            return Cmd::batch(cmd::swap_content_inline(m.d.ui().scrollback), std::move(parked));
+            return Cmd::batch(std::move(leaving), cmd::swap_content_inline(m.d.ui().scrollback),
+                              std::move(parked));
         },
     }, tm);
 }

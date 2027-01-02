@@ -123,6 +123,11 @@ enum class Durability {
     Durable,
 };
 
+/// Where a write to `p` lands once its links are followed, whether or not the
+/// file exists yet. What WriteOptions::follow_link uses; lock on it too when
+/// the same file is also edited by its real name.
+[[nodiscard]] std::filesystem::path through_links(std::filesystem::path p);
+
 struct WriteOptions {
     Durability durability = Durability::Durable;
     /// POSIX mode the file is created with (umask still applies to the
@@ -131,6 +136,10 @@ struct WriteOptions {
     unsigned mode = 0644;
     /// Keep the target's existing mode if it has one (user files).
     bool keep_mode = false;
+    /// A target that is a symlink (a dotfiles repo) is written where it
+    /// points, so the link survives the rename. Only for files the USER owns:
+    /// a link inside a cloned project could point anywhere.
+    bool follow_link = false;
 };
 
 /// Atomically replace `target` with `bytes`: a temp in the same directory

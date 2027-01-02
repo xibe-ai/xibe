@@ -29,12 +29,14 @@
 #include <string_view>
 #include <utility>
 
+#include <maya/core/render_context.hpp>
 #include <maya/render/cache_id.hpp>
 #include <maya/widget/xibe/activity_indicator.hpp>
 #include <maya/widget/xibe/conversation.hpp>
 #include <maya/widget/xibe/permission.hpp>
 #include <maya/widget/xibe/turn.hpp>
 
+#include "xibe/runtime/view/composer.hpp"
 #include "xibe/runtime/view/palette.hpp"
 #include "xibe/runtime/view/helpers.hpp"   // ui::reasoning_shown
 #include "xibe/runtime/view/shown.hpp"
@@ -496,22 +498,27 @@ const ToolUse* find_pending_tool(const Model& m) {
 // when permission appears/disappears. Returns nullopt when the
 // pending permission has no matching live ToolUse (corner case during
 // run-end races); caller skips the push.
-std::optional<maya::Element> build_permission_row(const Model& m) {
+std::optional<maya::Element> build_permission_row(const Model& m, bool compact) {
     const ToolUse* tc = find_pending_tool(m);
     if (!tc) return std::nullopt;
-    return maya::Permission{inline_permission_config(
-        *m.d.pending_permission, *tc)}.build();
+    auto cfg = inline_permission_config(*m.d.pending_permission, *tc);
+    if (compact) {
+        cfg.compact = true;
+        cfg.note.clear();
+    }
+    return maya::Permission{std::move(cfg)}.build();
 }
 
 // The cards that wait on the user: permission, git review, question, in
 // the same place below the live tail.
 void push_decision_cards(const Model& m, std::vector<maya::Element>& out) {
+    const bool compact = prompt_cramped(m);
     if (m.d.pending_permission) {
-        if (auto e = build_permission_row(m))
+        if (auto e = build_permission_row(m, compact))
             out.push_back(std::move(*e));
     }
     if (const auto& gr = m.d.pending_git_review)
-        out.push_back(git_review_card(gr->command, gr->paths));
+        out.push_back(git_review_card(gr->command, gr->paths, compact));
     if (m.d.pending_question)
         out.push_back(question_card(
             m.d.pending_question->state,
@@ -519,6 +526,22 @@ void push_decision_cards(const Model& m, std::vector<maya::Element>& out) {
 }
 
 } // namespace
+
+bool prompt_cramped(const Model& m) {
+    if (!maya::have_render_context()) return false;
+    std::optional<maya::Element> card;
+    if (m.d.pending_permission)
+        card = build_permission_row(m, /*compact=*/false);
+    else if (const auto& gr = m.d.pending_git_review)
+        card = git_review_card(gr->command, gr->paths, /*compact=*/false);
+    if (!card) return false;
+    constexpr int kStatusBar = 3, kPadding = 2;
+    const int w = std::max(1, maya::available_width() - 2);   // the column's padding
+    const auto composer = maya::Composer{composer_config(m)}.build();
+    return maya::measure_element(*card, std::max(1, w - 2)).height.value
+         + maya::measure_element(composer, w).height.value
+         + kStatusBar + kPadding > maya::available_height();
+}
 
 maya::Conversation::Config conversation_config(const Model& m) {
     maya::Conversation::Config cfg;

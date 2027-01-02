@@ -230,3 +230,17 @@ TEST_CASE("signed_in: hosted presets still need a real key") {
     // An empty id is Anthropic, never a custom host.
     CHECK_FALSE(provider::signed_in("", s, v));
 }
+
+TEST_CASE("identity: no API key is not the same as signed in") {
+    // ChatGPT, Copilot and Kimi have AuthStyle::None, and a fresh install
+    // showed all three as signed in.
+    const xibe::store::Settings s;
+    const xibe::auth::AuthView v;
+    for (const char* id : {"chatgpt", "copilot", "kimi"}) {
+        const auto* p = xibe::provider::preset_for(id);
+        REQUIRE(p);
+        CHECK_FALSE(xibe::provider::signed_in(id, s, v));
+        CHECK(xibe::provider::auth_source(*p, s, v) == xibe::provider::AuthSource::None);
+    }
+    CHECK(xibe::provider::signed_in("ollama", s, v));
+}

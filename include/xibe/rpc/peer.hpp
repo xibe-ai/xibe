@@ -188,6 +188,10 @@ public:
         write(cap, jsonrpc::notify_raw(method, std::move(params)));
     }
 
+    // Answer a deferred call with a reply that is already a frame.
+    void reply_frame(const maya::below<maya::leaf>& cap, std::string frame) {
+        write(cap, std::move(frame));
+    }
     // Answer a call the dispatch deferred.
     void reply(const maya::below<maya::leaf>& cap, const jsonrpc::Id& id,
                std::expected<jsonrpc::Json, jsonrpc::RpcError> outcome) {

@@ -884,8 +884,25 @@ struct Args {
 
 Args parse_args(int argc, char** argv) {
     Args out;
+    // What the `run` scan took as its own (its flags, their values, the
+    // prompt). Nothing below may read those again: a prompt is the user's
+    // text, and `xibe run "logout"` once signed them out.
+    std::vector<bool> taken(static_cast<std::size_t>(argc), false);
+    // A flag is one word. "- fix the list" and "-v is ignored, why?" are not.
+    auto is_flag = [](std::string_view s) {
+        return s.size() > 1 && s[0] == '-'
+            && s.find_first_of(" \t\r\n") == std::string_view::npos;
+    };
     for (int i = 1; i < argc; ++i) {
+        if (taken[static_cast<std::size_t>(i)]) continue;
         std::string a = argv[i];
+        // After `run` only flags are left to read. Another bare word is a
+        // stray argument, never a subcommand.
+        if (out.subcommand == "run" && !is_flag(a)) {
+            std::fprintf(stderr, "unknown arg: %s (quote the whole prompt)\n\n", a.c_str());
+            out.bad = true;
+            return out;
+        }
         if (a == "login" || a == "logout" || a == "status" || a == "help"
          || a == "acp" || a == "skills" || a == "mcp-serve"
          || a == "diagnostics") {
@@ -963,76 +980,73 @@ Args parse_args(int argc, char** argv) {
             // was invisible: the error named the prompt, which was fine.
             //
             // Instead, walk every remaining argument and take only what this
-            // subcommand owns, leaving the rest in place. Options we skip
-            // stay in argv for the outer loop, which is already written to
-            // ignore what it has consumed — so order stops mattering without
-            // either loop needing to know about the other.
+            // subcommand owns, marking it in `taken`. Options we skip stay
+            // for the outer loop, so order stops mattering.
+            bool only_prompt = false;   // after `--`, nothing is a flag
             for (int j = i + 1; j < argc; ++j) {
                 const std::string opt = argv[j];
-                if (opt == "--agent" && j + 1 < argc) {
-                    out.cli_run_agent = argv[++j];
-                    continue;
-                }
-                if ((opt == "-o" || opt == "--output") && j + 1 < argc) {
-                    out.cli_run_output = argv[++j];
-                    continue;
-                }
-                if (opt == "--max-turns" && j + 1 < argc) {
-                    out.cli_run_max_turns = argv[++j];
-                    continue;
-                }
-                if (opt == "--timeout" && j + 1 < argc) {
-                    out.cli_run_timeout = argv[++j];
-                    continue;
-                }
-                if (opt == "--json")              { out.cli_run_json = true;    continue; }
-                if (opt == "--output-format" && j + 1 < argc) {
-                    out.cli_run_output_format = argv[++j];
-                    continue;
-                }
-                if (opt == "--input-format" && j + 1 < argc) {
-                    out.cli_run_input_format = argv[++j];
-                    continue;
-                }
-                if (opt == "--print") continue;   // `xibe --print run …`: already run
-                if (opt == "-v" || opt == "--verbose") { out.cli_run_verbose = true; continue; }
-                if (opt == "--read-only")  { out.cli_run_read_only = true;  continue; }
-                if (opt == "--no-network") { out.cli_run_no_network = true; continue; }
-                if (opt == "--save")       { out.cli_run_save = true;       continue; }
-                if (opt == "--effort" && j + 1 < argc) {
-                    out.cli_run_effort = argv[++j];
-                    continue;
-                }
-                if (opt == "--resume" && j + 1 < argc) {
-                    out.cli_run_resume = argv[++j];
-                    continue;
-                }
+                // Claims argv[j]; take_value() its value too.
+                auto take = [&] { taken[static_cast<std::size_t>(j)] = true; };
+                auto take_value = [&]() -> const char* { take(); ++j; take(); return argv[j]; };
                 // A non-flag (or a bare "-", which means stdin) is the
                 // prompt. Only the FIRST one: a second positional is a
                 // mistake worth reporting, not a second prompt to silently
-                // concatenate.
-                if (opt.empty() || opt[0] != '-' || opt == "-") {
+                // concatenate, so it is left untaken for the outer loop.
+                if (only_prompt || !is_flag(opt)) {
                     // `claimed`, not `!prompt.empty()`: an EMPTY positional
                     // (`xibe run ""`) is still a prompt the scan took
-                    // ownership of. Keying off emptiness meant it could
-                    // never match itself in the unknown-arg check below, so
-                    // `xibe run ""` reported `unknown arg:` with a blank
-                    // name instead of the real "no prompt" error.
+                    // ownership of.
                     if (!out.cli_run_prompt_claimed) {
+                        take();
                         out.cli_run_prompt = opt;
                         out.cli_run_prompt_claimed = true;
                     }
                     continue;
                 }
+                if (opt == "--") { take(); only_prompt = true; continue; }
+                if (opt == "--agent" && j + 1 < argc) {
+                    out.cli_run_agent = take_value();
+                    continue;
+                }
+                if ((opt == "-o" || opt == "--output") && j + 1 < argc) {
+                    out.cli_run_output = take_value();
+                    continue;
+                }
+                if (opt == "--max-turns" && j + 1 < argc) {
+                    out.cli_run_max_turns = take_value();
+                    continue;
+                }
+                if (opt == "--timeout" && j + 1 < argc) {
+                    out.cli_run_timeout = take_value();
+                    continue;
+                }
+                if (opt == "--json")              { take(); out.cli_run_json = true;    continue; }
+                if (opt == "--output-format" && j + 1 < argc) {
+                    out.cli_run_output_format = take_value();
+                    continue;
+                }
+                if (opt == "--input-format" && j + 1 < argc) {
+                    out.cli_run_input_format = take_value();
+                    continue;
+                }
+                if (opt == "--print") { take(); continue; }   // already run
+                if (opt == "-v" || opt == "--verbose") { take(); out.cli_run_verbose = true; continue; }
+                if (opt == "--read-only")  { take(); out.cli_run_read_only = true;  continue; }
+                if (opt == "--no-network") { take(); out.cli_run_no_network = true; continue; }
+                if (opt == "--save")       { take(); out.cli_run_save = true;       continue; }
+                if (opt == "--effort" && j + 1 < argc) {
+                    out.cli_run_effort = take_value();
+                    continue;
+                }
+                if (opt == "--resume" && j + 1 < argc) {
+                    out.cli_run_resume = take_value();
+                    continue;
+                }
                 // A flag this subcommand doesn't own — and possibly its
                 // value. Skipping the value matters: in `-w dir "prompt"`
                 // the `dir` is a non-flag, so without this it would be
-                // taken as the prompt and the real prompt ignored.
-                //
-                // Any `-x VALUE` shape qualifies, which is safe because a
-                // false positive only costs us a candidate prompt that a
-                // later positional replaces — and the outer loop is the one
-                // that actually validates these flags.
+                // taken as the prompt and the real prompt ignored. The outer
+                // loop is the one that validates these flags.
                 if (j + 1 < argc && argv[j + 1][0] != '-') ++j;
             }
         } else if (a == "paste") {
@@ -1118,31 +1132,6 @@ Args parse_args(int argc, char** argv) {
             out.subcommand = "version";
             return out;
         } else {
-            // Arguments the `run` scan already claimed are not unknown — they
-            // arrive here because they sat after a global flag, and the
-            // scan deliberately leaves everything in place rather than
-            // reordering argv.
-            //
-            // This is what lets every placement work:
-            //
-            //     xibe run --agent coder "prompt"
-            //     xibe run -w dir "prompt"
-            //     xibe run --agent coder -w dir "prompt"
-            //
-            // Previously the scan stopped at the first flag it didn't own,
-            // so a prompt after -w/-m was never claimed and died here as
-            // "unknown arg" — an invisible rule, since the error named the
-            // prompt rather than the ordering.
-            if (out.subcommand == "run") {
-                if (a == "--agent" || a == "-o" || a == "--output"
-                    || a == "--max-turns" || a == "--timeout"
-                    || a == "--effort" || a == "--resume"
-                    || a == "--output-format" || a == "--input-format") { ++i; continue; }
-                if (a == "--json" || a == "-v" || a == "--verbose" || a == "--read-only"
-                    || a == "--no-network" || a == "--save" || a == "--print") continue;
-                if (out.cli_run_prompt_claimed && a == out.cli_run_prompt)
-                    continue;
-            }
             std::fprintf(stderr, "unknown arg: %s\n\n", a.c_str());
             out.bad = true;
             return out;
@@ -1538,7 +1527,13 @@ int run_main(int argc, char** argv, const maya::unlocked& cap) {
     if (args.subcommand == "logout") return auth::cmd_logout(IoAccess::grant(), cap);
     if (args.subcommand == "status") return auth::cmd_status(IoAccess::grant(), cap);
     if (args.subcommand == "skills") return tools::skills::cmd_skills(IoAccess::grant());
-    if (args.subcommand == "config") return config::cmd_config(args.plugin_argv);
+    if (args.subcommand == "config") {
+        // `config doctor` reports on the file this load just tried to read.
+        (void)persistence::load_settings(::xibe::IoAccess::grant());
+        auto problem = persistence::settings_problem();
+        if (problem.empty()) problem = persistence::settings_ignored();
+        return config::cmd_config(args.plugin_argv, problem);
+    }
 #if defined(XIBE_MCP)
     if (args.subcommand == "mcp") {
         if (args.plugin_argv.empty() || args.plugin_argv.front() != "import") {
@@ -1652,6 +1647,12 @@ int run_main(int argc, char** argv, const maya::unlocked& cap) {
     // a label table would be a worse trade.
     {
         const auto saved = persistence::load_settings(::xibe::IoAccess::grant());
+        // Everything below, the sandbox policy included, now runs on the
+        // defaults. Say so in every mode.
+        if (const auto p = persistence::settings_problem(); !p.empty())
+            std::fprintf(stderr, "xibe: %s. Running on the default settings.\n", p.c_str());
+        else if (const auto i = persistence::settings_ignored(); !i.empty())
+            std::fprintf(stderr, "xibe: %s.\n", i.c_str());
         // Ctrl+V reads the clipboard by these (Settings → Paste).
         clipboard_configure(saved.paste);
         if (!i18n::init(args.cli_lang, saved.ui.lang)) {
@@ -1888,7 +1889,8 @@ int run_main(int argc, char** argv, const maya::unlocked& cap) {
             framed += painted;
             framed += '\n';
             fputs_utf8(stderr, framed);
-        } else {
+        } else if (args.subcommand != "run" || !std::getenv("XIBE_EVENTS")) {
+            // (--events jsonl promises nothing but JSON lines on stderr.)
             // When a wall is up, say how to take it down: people who hit it
             // shouldn't have to dig for the switch.
             std::fprintf(stderr, "xibe: %s%s\n",
@@ -2256,7 +2258,13 @@ int run_main(int argc, char** argv, const maya::unlocked& cap) {
             // plan names, and seed_cap's guard makes it a no-op.
             tools::skills::seed_cap(::xibe::IoAccess::grant());
         }
-        if (headless) {
+        // Not for `run` on an external agent: asking it means starting it, and
+        // that belongs to the turn, which --timeout and Ctrl+C can end. It
+        // picks its own model and keeps its own window, so there is nothing
+        // here for it to answer.
+        const bool agent_run = args.subcommand == "run"
+                            && provider::active().kind == provider::Kind::ExternalAcp;
+        if (headless && !agent_run) {
             // Falls back to the provider's static seed when auth is empty or
             // the network is unreachable, so an offline run still gets a
             // floor. Wrapped anyway: a catalog fetch must never be the thing
@@ -2731,6 +2739,7 @@ int run_main(int argc, char** argv, const maya::unlocked& cap) {
     // Run on xibe's host: maya's terminal_host plus xibe's own
     // effects (runtime/app/host.hpp). maya::run opens the terminal, installs
     // maya's executor and runs the program on jaal; xibe never calls jaal.
+    int exit_code = 0;   // 128 + signal when one ended the run
     {
         const std::string title = window_title();
         maya::Options cfg{.title = title, .fps = 0,
@@ -2741,9 +2750,9 @@ int run_main(int argc, char** argv, const maya::unlocked& cap) {
         app::LaunchFlags flags{app::read_launch_env(::xibe::IoAccess::grant())};
         // Kernel options: the fold budget and where a slow fold is reported
         // (xibe.log, not the stderr redirect) -- app::run_options().
-        if (const int rc = maya::run<app::XibeApp, app::Host>(
-                cfg, app::run_options(), std::move(flags));
-            rc == 70) {
+        exit_code = maya::run<app::XibeApp, app::Host>(
+            cfg, app::run_options(), std::move(flags));
+        if (exit_code == 70) {
             // Couldn't take the terminal (or a fault stopped the program).
             // The why went to stderr.log; say so where the user is looking.
             if (real_stderr >= 0) {
@@ -2804,7 +2813,7 @@ int run_main(int argc, char** argv, const maya::unlocked& cap) {
     // happen on the ~20 CLI subcommand paths that return before ever getting
     // here. Calling run() twice is a no-op; the registry clears itself.
     util::teardown::run(cap);
-    return 0;
+    return exit_code;
 }
 
 }  // namespace

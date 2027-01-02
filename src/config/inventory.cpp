@@ -606,7 +606,7 @@ int cmd_move(std::span<const std::string> argv) {
 
 // Checks the store is healthy: every dir usable, secrets private, no override
 // silently ignored. Exit 1 if anything needs fixing.
-int cmd_doctor() {
+int cmd_doctor(const std::string& settings_problem) {
     int problems = 0, notes = 0;
     namespace rep = maya::report;
     auto say  = [](rep::Mark m, const std::string& s) { std::fflush(stdout); rep::print(rep::check(m, s)); };
@@ -615,6 +615,7 @@ int cmd_doctor() {
     auto good = [&](const std::string& s) { say(rep::Mark::Ok, s); };
 
     std::printf("storage doctor\n\n");
+    if (!settings_problem.empty()) bad("settings: " + settings_problem);
     for (const Entry& e : kEntries) {
         if (!e.write) continue;
         const std::string name{e.name};
@@ -730,7 +731,7 @@ void print_table() {
 
 }  // namespace
 
-int cmd_config(std::span<const std::string> argv) {
+int cmd_config(std::span<const std::string> argv, const std::string& settings_problem) {
     if (argv.empty()) {
         print_table();
         return 0;
@@ -745,7 +746,7 @@ int cmd_config(std::span<const std::string> argv) {
         return print_clean(yes);
     }
     if (want == "move")   return cmd_move(argv.subspan(1));
-    if (want == "doctor") return cmd_doctor();
+    if (want == "doctor") return cmd_doctor(settings_problem);
     if (const Entry* e = find(want)) {
         print_one(describe(*e));
         return 0;

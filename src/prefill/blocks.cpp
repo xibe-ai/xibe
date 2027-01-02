@@ -276,7 +276,7 @@ constexpr bool unchanged(std::string_view marked, std::uint64_t hash) {
 // proof: exhaustive - one assert per fixed section and identity line.
 static_assert(unchanged(blocks::kFileEditing, 0x7c441681ea4565ceull));
 static_assert(unchanged(blocks::kShell, 0x97384adcc7ba1149ull));
-static_assert(unchanged(blocks::kOutputFormatting, 0x6cfc33f253d00854ull));
+static_assert(unchanged(blocks::kOutputFormatting, 0x44c1c81c4ba9c367ull));
 static_assert(unchanged(blocks::kToolBatching, 0x08007ea3f291e66dull));
 static_assert(unchanged(blocks::kSearchStrategy, 0x726b80c0420722f6ull));
 static_assert(unchanged(blocks::kContextEconomy, 0x188485ffa237f665ull));

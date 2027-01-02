@@ -168,7 +168,8 @@ struct XibeApp {
     // each has an on(), and maya checks the terminal can send it. No
     // MouseEvent: xibe never turns the mouse on.
     using Event = std::variant<maya::KeyEvent, maya::PasteEvent,
-                               maya::FocusEvent, maya::ResizeEvent>;
+                               maya::FocusEvent, maya::ResizeEvent,
+                               maya::ClosedEvent, maya::sig>;
     static std::optional<Msg> on(const Model& m, const maya::KeyEvent& k) {
         return ::xibe::app::on_key(m, k);
     }
@@ -180,6 +181,17 @@ struct XibeApp {
     }
     static Msg on(const Model&, const maya::ResizeEvent& r) {
         return ::xibe::app::on_resize(r);
+    }
+    // Stopped from outside: save first. Left to jaal, the run would end before
+    // the reducer ran, and the reply on screen would be lost.
+    static Msg on(const Model&, const maya::ClosedEvent&) { return Terminated{128 + 1}; }
+    static std::optional<Msg> on(const Model&, const maya::sig& s) {
+        switch (s) {
+            case maya::sig::interrupt: return Terminated{128 + 2};
+            case maya::sig::terminate: return Terminated{128 + 15};
+            case maya::sig::hangup:    return Terminated{128 + 1};
+            default:                   return std::nullopt;
+        }
     }
 
     // Optional Program hook (jaal core/program.hpp — HasSubsKey). jaal

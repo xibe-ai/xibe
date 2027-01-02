@@ -1392,18 +1392,7 @@ Cmd deliver_bg_notices_idle(Model& m, std::vector<std::string> notices) {
     }
     if (!only_user_stops && m.d.persisted.background_notify == "turn") {
         // Send it as the user would, keeping whatever they were typing.
-        auto draft_text  = std::move(m.ui.composer.text);
-        auto draft_atts  = std::move(m.ui.composer.attachments);
-        const int draft_cursor = m.ui.composer.cursor;
-        m.ui.composer.text        = std::move(text);
-        m.ui.composer.attachments = {};
-        m.ui.composer.cursor      = static_cast<int>(m.ui.composer.text.size());
-        auto cmd = submit_message(m);
-        m.ui.composer.text        = std::move(draft_text);
-        m.ui.composer.attachments = std::move(draft_atts);
-        m.ui.composer.cursor      = std::min(draft_cursor,
-                                             static_cast<int>(m.ui.composer.text.size()));
-        return cmd;
+        return submit_aside(m, {std::move(text), {}});
     }
     // "message": into the transcript (and the next request), no turn.
     Message u;

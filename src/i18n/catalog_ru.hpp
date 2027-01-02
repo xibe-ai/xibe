@@ -59,7 +59,7 @@ inline constexpr std::string_view kRussian = R"JSON({
 
   "appearance.help.scheme":      { "text": "native сохраняет цвета твоего терминала · Enter для просмотра" },
   "appearance.help.prose_width": { "text": "переносить текст на N колонках · 0 = вся ширина" },
-  "appearance.help.compact":     { "text": "убрать пустую строку между ходами" },
+  "appearance.help.compact":     { "text": "тот же чат в меньшем числе строк" },
   "appearance.help.thread_preview": { "text": "показывать выбранный диалог в ^J" },
   "appearance.help.foreign_sessions": { "text": "показывать в ^J, чтобы продолжить здесь" },
   "appearance.help.syntax":      { "text": "раскрашивать блоки кода по языку" },

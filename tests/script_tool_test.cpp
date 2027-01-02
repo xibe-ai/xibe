@@ -27,6 +27,7 @@
 #include "xibe/tool/util/fs_helpers.hpp"
 #include "xibe/tool/util/sandbox.hpp"
 #include "xibe/auth/auth.hpp"          // sha256_hex: approve a hooks file
+#include "xibe/scope/scope.hpp"        // project_approval
 #include "xibe/util/user_root.hpp"
 
 namespace st = xibe::tools::script_tool;
@@ -315,7 +316,8 @@ TEST_CASE("script: a PreToolUse hook governs the calls a script makes") {
     const bool had = fs::exists(approvals, ec);
     if (had) fs::rename(approvals, approvals.string() + ".bak", ec);
     std::ofstream(approvals, std::ios::binary)
-        << json{{fs::weakly_canonical(hooks_file).string(), xibe::auth::sha256_hex(body)}}.dump();
+        << json{{fs::weakly_canonical(hooks_file).string(),
+                 xibe::scope::project_approval(xibe::auth::sha256_hex(body))}}.dump();
 
     auto r = run_script(
         "try:\n"

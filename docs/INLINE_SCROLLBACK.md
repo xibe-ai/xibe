@@ -356,14 +356,14 @@ hundreds of ms per frame.
 Default `false`. Documented in-place.
 
 ### 6b. Setter
-`src/runtime/app/update/picker.cpp` — `ThreadLoaded` handler:
+`src/runtime/app/update/thread_list.cpp` — `ThreadLoaded` handler:
 
 ```cpp
 m.d.current = std::move(e.thread);
 rehydrate_frozen(m);
 m.ui.needs_warmup_render = !m.ui.frozen.empty();
 // ...
-return {std::move(m), Cmd<Msg>::commit_scrollback_overflow()};
+return Cmd::batch(..., cmd::swap_content_inline(m.d.ui().scrollback), ...);
 ```
 
 ### 6c. Clearer
@@ -647,9 +647,10 @@ into native scrollback by shifting `prev_cells` up.
 - The application calls `force_redraw()`.
 
 You should rarely have to think about this layer from xibe —
-the xibe-side hooks into it are `commit_scrollback_overflow()`
-(wholesale swaps) and the ledger-minted `commit_scrollback(debt)`
-(pin 7b trims). Just know that if a state machine
+the xibe-side hooks into it are `cmd::swap_content_inline()`
+(wholesale swaps), `cmd::commit_overflow()` (a chat's first prompt
+replacing the welcome screen) and the ledger-minted
+`commit_scrollback(debt)` (pin 7b trims). Just know that if a state machine
 transition looks wrong on the wire, the bug is almost certainly
 in the *content* (one of pins 1–8), not in the state machine.
 

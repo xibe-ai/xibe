@@ -126,3 +126,24 @@ TEST_CASE("call leak: raw-text hint for args that never parsed") {
         .empty());
     CHECK(u::raw_call_wrapper_hint(R"({"path":"a.go")").empty());
 }
+
+TEST_CASE("call leak: an answer that ends in a written-out call (#164)") {
+    for (const char* t : {
+             "I'll run a temporary script and report the output.\n\n<tool call>",
+             "On it. <tool_call>",
+             "Running it now.\n<function=shell>\n<parameter=command>\nls\n</parameter>\n</function>\n",
+             "Running it now.\n<tool_call>\n{\"name\":\"shell\"}\n</tool_call>",
+             "Running it now.\n[TOOL_CALLS][{\"name\":\"shell\",\"arguments\":{}}]",
+             "<invoke name=\"shell\">\n<parameter name=\"command\">ls</parameter>\n</invoke>"})
+        CHECK_MESSAGE(u::ends_in_written_call(t), t);
+    // Talking about one is not making one.
+    for (const char* t : {
+             "",
+             "Done. All three samples match.",
+             "The parser looks for `<tool call>`",
+             "Hermes writes:\n```\n<tool_call>\n{}\n</tool_call>\n```",
+             "```xml\n<tool_call>",
+             "Close it with </function>",
+             "The list is [1, 2]"})
+        CHECK_MESSAGE(!u::ends_in_written_call(t), t);
+}

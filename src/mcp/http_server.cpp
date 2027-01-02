@@ -169,7 +169,11 @@ struct Conn {
                 if (n == "authorization") { has_auth = true; break; }
             }
             if (!has_auth)
-                if (auto bearer = oauth::bearer_for(cap, server_name_))
+                if (auto bearer = oauth::bearer_for(cap, server_name_,
+                        (url_.tls ? "https://" : "http://")
+                            + (url_.host.contains(':') ? "[" + url_.host + "]" : url_.host)
+                            + ":" + std::to_string(url_.port)
+                            + url_.path))
                     req.headers.push_back({"authorization", *bearer});
         }
 

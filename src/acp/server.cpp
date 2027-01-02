@@ -135,6 +135,9 @@ std::optional<std::string> air_git_patch(const FileChange& ch) {
     if (ch.original_contents.find('\r') != std::string::npos ||
         ch.new_contents.find('\r') != std::string::npos)
         return std::nullopt;
+    if (!tools::util::is_valid_utf8(ch.original_contents)
+        || !tools::util::is_valid_utf8(ch.new_contents))
+        return std::nullopt;
     // Path: no leading slash, forward slashes, git's default quoting.
     std::string rel = ch.path;
     std::replace(rel.begin(), rel.end(), '\\', '/');
@@ -1948,7 +1951,8 @@ a::NewSessionResult AgentServer::on_fork_session(const Cap& cap, const a::ForkSe
     return r;
 }
 
-a::LoadSessionResult AgentServer::on_load_session(const Cap& cap, const a::LoadSessionParams& p) {
+a::LoadSessionResult AgentServer::on_load_session(const Cap& cap, const a::LoadSessionParams& p,
+                                                  bool replay) {
     adopt_client_mcp(cap, p.mcpServers);
     std::string sid = p.sessionId.value;
     std::string cwd = p.cwd;
@@ -2005,7 +2009,7 @@ a::LoadSessionResult AgentServer::on_load_session(const Cap& cap, const a::LoadS
         }, std::move(s));
     }
 
-    replay_history(cap, sid, thread);
+    if (replay) replay_history(cap, sid, thread);
     // A fork made in the TUI points at its parent's transcript outside the
     // workspace; let the read tools reach exactly that file (#83).
     {
@@ -2435,7 +2439,9 @@ a::ListSessionsResult AgentServer::on_list_sessions(const Cap& cap, const a::Lis
 }
 
 a::ResumeSessionResult AgentServer::on_resume_session(const Cap& cap, const a::ResumeSessionParams& p) {
-    return on_load_session(cap, p);   // restore + replay; same result shape
+    // The client kept its transcript: the schema has resume work "without
+    // returning previous messages (unlike session/load)".
+    return on_load_session(cap, p, /*replay=*/false);
 }
 
 // Drop a session and cancel every turn it owns (the running one and any
@@ -3697,10 +3703,12 @@ bool AgentServer::run_tools(const Cap& cap, const std::string& session_id, bool&
                 // associates the completion with the same card (claude-code-acp
                 // keys diffs by the raw file_path in both phases). The
                 // authoritative diff is the real on-disk before/after.
-                diff.path    = ch.path;
-                diff.newText = ch.new_contents;
+                // JSON carries UTF-8 only; the file may not be.
+                diff.path    = tools::util::to_valid_utf8(ch.path);
+                diff.newText = tools::util::to_valid_utf8(ch.new_contents);
                 if (!ch.original_contents.empty())
-                    diff.oldText = a::Just<std::string>(ch.original_contents);
+                    diff.oldText = a::Just<std::string>(
+                        tools::util::to_valid_utf8(ch.original_contents));
                 // AIR clients that asked for it get one exact git patch; the
                 // text fields become the placeholders its contract specifies.
                 if (air_diff_patch_.load(std::memory_order_relaxed)) {

@@ -343,6 +343,12 @@ find_catalog(const std::vector<ProviderCatalog>& cats, std::string_view pid) {
                 const auto sc = fuzzy::score(h, q);
                 if (!sc.matched()) continue;
                 mscore = sc.score;
+                // A model whose own name has the query goes above one that
+                // needs the provider's letters for it: "gpt 5" is GPT-5, not
+                // (G)itHub Co(p)ilo(t) Gemini 2.(5).
+                if (h.size() > c.label.size()
+                    && fuzzy::matches(h.substr(c.label.size() + 1), q))
+                    mscore += 1000;
                 if (model_label.empty())
                     model_label = have_label_cache ? c.display_labels[i]
                                                    : name_of(mi);

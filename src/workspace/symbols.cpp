@@ -1,6 +1,6 @@
 #include <maya/runtime.hpp>
 #include "xibe/workspace/symbols.hpp"
-#include "xibe/workspace/files.hpp"   // deprioritize_prewarm_thread
+#include "xibe/workspace/files.hpp"   // PrewarmPriority
 
 #include <algorithm>
 #include <atomic>
@@ -9,6 +9,7 @@
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stop_token>
 #include <string_view>
 #include <system_error>
@@ -101,7 +102,7 @@ bool scan_file(const fs::path& root, const fs::path& file,
 //   1. Fewer workers. Half the cores, capped at 4 — the scan is ~4x faster
 //      than serial, and the last 8 threads buy a fraction of a second
 //      while making the machine unusable.
-//   2. Lowest scheduler priority. SCHED_IDLE (Linux) / nice+19 elsewhere
+//   2. Lowest scheduler priority. SCHED_IDLE (Linux) / background QoS (macOS)
 //      means the scan only runs on cores nothing else wants, so the burst
 //      becomes invisible to the foreground instead of competing with it.
 //   3. Yield between files, so even at equal priority the workers are
@@ -206,7 +207,8 @@ std::vector<SymbolEntry> build_symbol_list(const maya::unlocked* fan, std::size_
                 // Lowest priority: this is a speculative cache for a picker
                 // that may never open, so it must only use cores nothing
                 // else wants.
-                if (fan) deprioritize_prewarm_thread();
+                std::optional<PrewarmPriority> idle;
+                if (fan) idle.emplace(stop);
                 auto& local = partials[t];
                 for (;;) {
                     if (stop.stop_requested()) return;   // drain on shutdown
@@ -277,7 +279,7 @@ void prewarm_workspace_symbols(const maya::unlocked& lk, std::stop_token stop, s
     // The directory walk before the pool is single-threaded but still
     // thousands of stat() calls; it gets the same treatment so the whole
     // prewarm — walk and scan — stays out of the foreground's way.
-    deprioritize_prewarm_thread();
+    const PrewarmPriority idle{stop};
     auto syms = build_symbol_list(std::addressof(lk), cap, stop);
     if (!stop.stop_requested()) g_symbols.store(std::move(syms));
 }

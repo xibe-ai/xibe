@@ -67,6 +67,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "xibe/util/json_get.hpp"
 #include <nlohmann/json.hpp>
 #include "xibe/util/logx.hpp"
 #include "xibe/util/lock_levels.hpp"
@@ -249,7 +250,9 @@ inline constexpr std::string_view kMcpApprovalsLeaf =
                       && src.locus != scope::Locus::User)
         return false;
     const scope::Trust t = scope::trust_of(
-        src, scope::content_hash(bytes),
+        src, src.locus == scope::Locus::Project || src.locus == scope::Locus::Local
+                 ? scope::project_approval(scope::content_hash(bytes))
+                 : scope::content_hash(bytes),
         scope::load_approvals(kMcpApprovalsLeaf));
     return std::holds_alternative<scope::Trusted>(t);
 }
@@ -360,9 +363,9 @@ void read_one_doc(const json& doc, const scope::Source& src, const fs::path& fil
         const json& e = it.value();
         if (!e.is_object()) continue;
         ConfigServer cs;
-        cs.command = e.value("command", std::string{});
-        cs.url     = e.value("url", std::string{});   // HTTP/SSE servers have no command
-        cs.type    = e.value("type", std::string{});
+        cs.command = ::xibe::util::json_or(e, "command", std::string{});
+        cs.url     = ::xibe::util::json_or(e, "url", std::string{});   // HTTP/SSE servers have no command
+        cs.type    = ::xibe::util::json_or(e, "type", std::string{});
         cs.source  = src;
         cs.spec    = e;      // the connect path spawns from this
         cs.file    = file;   // and reports/approves against this file
@@ -394,8 +397,8 @@ void read_one_doc(const json& doc, const scope::Source& src, const fs::path& fil
                 if (pt.is_string()) {
                     t.name = pt.get<std::string>();
                 } else if (pt.is_object()) {
-                    t.name        = pt.value("name", std::string{});
-                    t.description = pt.value("description", std::string{});
+                    t.name        = ::xibe::util::json_or(pt, "name", std::string{});
+                    t.description = ::xibe::util::json_or(pt, "description", std::string{});
                     if (auto ad = pt.find("advertise");
                         ad != pt.end() && ad->is_boolean())
                         t.advertise = ad->get<bool>();
@@ -452,7 +455,7 @@ read_config_servers() {
 // make_http_provider path instead.
 std::shared_ptr<::mcp::cap::CapabilityProvider>
 make_provider(const std::string& name, const json& spec) {
-    const std::string command = spec.value("command", std::string{});
+    const std::string command = ::xibe::util::json_or(spec, "command", std::string{});
     if (command.empty()) {
         std::fprintf(stderr, "mcp: server '%s' has no \"command\"\n", name.c_str());
         return nullptr;
@@ -528,9 +531,9 @@ make_provider(const std::string& name, const json& spec) {
         spawn.cwd = c->get<std::string>();
     cfg.client_info  = ::mcp::Implementation{"xibe", ::xibe::version()};
     cfg.call_timeout = call_timeout();
-    if (const auto ms = spec.value("timeoutMs", 0L); ms > 0)
+    if (const auto ms = ::xibe::util::json_or(spec, "timeoutMs", 0L); ms > 0)
         cfg.call_timeout = std::chrono::milliseconds{ms};
-    if (const auto ms = spec.value("connectTimeoutMs", 0L); ms > 0)
+    if (const auto ms = ::xibe::util::json_or(spec, "connectTimeoutMs", 0L); ms > 0)
         cfg.handshake_timeout = std::chrono::milliseconds{ms};
 
     const std::string root = tools::util::workspace_root().generic_string();
@@ -599,9 +602,9 @@ std::string render_result(const ::mcp::cap::Result& r) {
     if (r.raw.is_array()) {
         for (const auto& b : r.raw) {
             if (!b.is_object()) continue;
-            const auto type = b.value("type", std::string{});
+            const auto type = ::xibe::util::json_or(b, "type", std::string{});
             if (type == "image" || type == "audio") {
-                const auto mime = b.value("mimeType", std::string{});
+                const auto mime = ::xibe::util::json_or(b, "mimeType", std::string{});
                 std::size_t bytes = 0;
                 if (auto it = b.find("data"); it != b.end() && it->is_string())
                     bytes = it->get<std::string>().size();   // base64 length
@@ -648,8 +651,8 @@ std::vector<ImageContent> result_images(const ::mcp::cap::Result& r) {
     constexpr std::size_t kMaxImages = 8, kMaxBytes = 8u << 20;
     for (const auto& b : r.raw) {
         if (out.size() >= kMaxImages) break;
-        if (!b.is_object() || b.value("type", std::string{}) != "image") continue;
-        auto mime = b.value("mimeType", std::string{});
+        if (!b.is_object() || ::xibe::util::json_or(b, "type", std::string{}) != "image") continue;
+        auto mime = ::xibe::util::json_or(b, "mimeType", std::string{});
         if (mime != "image/png" && mime != "image/jpeg" && mime != "image/gif" && mime != "image/webp") continue;
         auto it = b.find("data");
         if (it == b.end() || !it->is_string()) continue;
@@ -869,8 +872,8 @@ tools::ToolDef make_read_resource_tool(PoolHandle pool) {
     def.execute = [ref = PoolRef{pool}](const maya::unlocked&, const json& args, const tools::CallContext&) -> tools::ExecResult {
         const PoolHandle pool = pool_for_call(ref);
         if (!pool) return not_connected();
-        const std::string uri = args.is_object() ? args.value("uri", std::string{}) : std::string{};
-        const bool want_list  = uri.empty() || (args.is_object() && args.value("list", false));
+        const std::string uri = args.is_object() ? ::xibe::util::json_or(args, "uri", std::string{}) : std::string{};
+        const bool want_list  = uri.empty() || (args.is_object() && ::xibe::util::json_or(args, "list", false));
         try {
             if (want_list) {
                 auto res = pool->registry.resources();
@@ -934,8 +937,8 @@ std::string render_prompt(const ::mcp::GetPromptResult& r) {
         const auto role = ::mcp::to_json(m.role).get<std::string>();
         json cb = ::mcp::to_json(m.content);
         std::string body;
-        if (cb.is_object() && cb.value("type", std::string{}) == "text")
-            body = cb.value("text", std::string{});
+        if (cb.is_object() && ::xibe::util::json_or(cb, "type", std::string{}) == "text")
+            body = ::xibe::util::json_or(cb, "text", std::string{});
         else
             body = cb.dump();
         out += role + ": " + body + "\n\n";
@@ -982,8 +985,8 @@ tools::ToolDef make_get_prompt_tool(PoolHandle pool) {
     def.execute = [ref = PoolRef{pool}](const maya::unlocked&, const json& args, const tools::CallContext&) -> tools::ExecResult {
         const PoolHandle pool = pool_for_call(ref);
         if (!pool) return not_connected();
-        const std::string name = args.is_object() ? args.value("name", std::string{}) : std::string{};
-        const bool want_list   = name.empty() || (args.is_object() && args.value("list", false));
+        const std::string name = args.is_object() ? ::xibe::util::json_or(args, "name", std::string{}) : std::string{};
+        const bool want_list   = name.empty() || (args.is_object() && ::xibe::util::json_or(args, "list", false));
         try {
             if (want_list) {
                 auto prompts = pool->registry.prompts();
@@ -1489,10 +1492,10 @@ std::vector<tools::ToolDef> build_pool(const maya::unlocked& cap, PoolHandle& ou
         // sat on "connecting…" and startup paid the wait for nothing.
         if (cs.type == "passthrough") continue;
         if (!whole_source_trusted(cs)) {
-            const std::string command = spec.value("command", std::string{});
-            const std::string url     = spec.value("url", std::string{});
+            const std::string command = ::xibe::util::json_or(spec, "command", std::string{});
+            const std::string url     = ::xibe::util::json_or(spec, "url", std::string{});
             if (!command.empty() && url.empty()) {
-                const std::string h = tools::plugin::server_spec_hash(spec);
+                const std::string h = scope::project_approval(tools::plugin::server_spec_hash(spec));
                 if (h.empty() || !approvals.approved(h)) {
                     std::fprintf(stderr,
                         "mcp: skipping untrusted project server '%s' — approve it\n"
@@ -1503,9 +1506,30 @@ std::vector<tools::ToolDef> build_pool(const maya::unlocked& cap, PoolHandle& ou
             }
         }
 
+        // A field of the wrong type is read as if it weren't there. Say so, or
+        // the server just doesn't do what its config says.
+        {
+            using T = json::value_t;
+            static constexpr std::pair<const char*, T> kFields[] = {
+                {"command", T::string}, {"url", T::string}, {"type", T::string}, {"cwd", T::string},
+                {"args", T::array}, {"env", T::object}, {"headers", T::object},
+                {"timeoutMs", T::number_integer}, {"connectTimeoutMs", T::number_integer},
+                {"maxOutputChars", T::number_integer}, {"trustAnnotations", T::boolean}};
+            for (const auto& [key, want] : kFields) {
+                const auto f = spec.find(key);
+                if (f == spec.end() || f->type() == want
+                    || (want == T::number_integer && f->is_number())) continue;
+                std::fprintf(stderr, "mcp: server '%s' in %s: \"%s\" must be %s, so it was ignored\n",
+                             sname.c_str(), cs.file.string().c_str(), key,
+                             want == T::string ? "a string" : want == T::array ? "a list"
+                             : want == T::object ? "an object" : want == T::boolean ? "true or false"
+                             : "a number");
+            }
+        }
+
         ServerPolicy policy;
-        policy.trust_annotations = spec.value("trustAnnotations", false);
-        policy.max_output_chars = spec.value("maxOutputChars", 30'000);
+        policy.trust_annotations = ::xibe::util::json_or(spec, "trustAnnotations", false);
+        policy.max_output_chars = ::xibe::util::json_or(spec, "maxOutputChars", 30'000);
         auto add_names = [&](const json& values, std::unordered_set<std::string>& out) {
             if (!values.is_array()) return;
             for (const auto& value : values)
@@ -1529,8 +1553,8 @@ std::vector<tools::ToolDef> build_pool(const maya::unlocked& cap, PoolHandle& ou
         pending.push_back(Pending{sname,
             ::xibe::util::background_pool().submit_isolated(
             [](std::stop_token, std::string sname, json spec) -> Started {
-                const std::string url  = spec.value("url", std::string{});
-                const std::string type = spec.value("type", std::string{});
+                const std::string url  = ::xibe::util::json_or(spec, "url", std::string{});
+                const std::string type = ::xibe::util::json_or(spec, "type", std::string{});
                 const bool is_http = !url.empty() || type == "http" || type == "sse"
                                      || type == "streamable-http";
                 if (is_http) {
@@ -1543,7 +1567,7 @@ std::vector<tools::ToolDef> build_pool(const maya::unlocked& cap, PoolHandle& ou
                                                                  : h.value().dump());
                     hc.call_timeout = call_timeout();
                     hc.workspace_root = tools::util::workspace_root().generic_string();
-                    if (const auto ms = spec.value("timeoutMs", 0L); ms > 0)
+                    if (const auto ms = ::xibe::util::json_or(spec, "timeoutMs", 0L); ms > 0)
                         hc.call_timeout = std::chrono::milliseconds{ms};
                     std::string err;
                     auto p = make_http_provider(sname, hc, err);
@@ -1795,7 +1819,7 @@ PluginModel plugin_model() {
             } else if (cs.source.locus == scope::Locus::Project
                        && !whole_source_trusted(cs)
                        && !approvals.approved(
-                              tools::plugin::server_spec_hash(cs.spec))) {
+                              scope::project_approval(tools::plugin::server_spec_hash(cs.spec)))) {
                 ss.untrusted = true;
                 ss.error = "untrusted project config — approve to enable";
             } else {
@@ -1822,7 +1846,7 @@ PluginModel plugin_model() {
                        && !cs.command.empty() && cs.url.empty()
                        && !whole_source_trusted(cs)
                        && !approvals.approved(
-                              tools::plugin::server_spec_hash(cs.spec))) {
+                              scope::project_approval(tools::plugin::server_spec_hash(cs.spec)))) {
                 // A project (workspace-local) stdio server whose OWN spec
                 // hasn't been approved won't connect (the per-server RCE
                 // gate). Same spec hash (command+url+args) the connect loop

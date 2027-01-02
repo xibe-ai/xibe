@@ -1310,6 +1310,50 @@ int main() {
         const auto pu = with([&](const maya::unlocked& c) {
             return mem::preview_forget_by_substring(c, "NEVER BUILD WITH -J12", U); });
         check(pv.empty() && pu.size() == 1, "memory: scoped preview skips other scope");
+        // A correction is a new fact, however alike the two read.
+        {
+            (void)with([&](const maya::unlocked& c) { return mem::wipe(c, U); });
+            auto add = [&](const char* t, std::string sup = {}) {
+                mem::AppendOptions o; o.supersedes_id = std::move(sup);
+                return with([&](const maya::unlocked& c) { return mem::append(c, U, t, o); });
+            };
+            auto all = [&] { return with([&](const maya::unlocked& c) { return mem::load_all(c, U); }); };
+            const auto p8 = add("The staging server for billing listens on port 8080");
+            const auto p9 = add("The staging server for billing listens on port 9090", p8.id);
+            check(!p9.deduped && all().size() == 1 && all()[0].text.ends_with("9090"),
+                  "memory: supersedes replaces a near-identical fact");
+            const auto p7 = add("The staging server for billing listens on port 7070");
+            check(!p7.deduped && all().size() == 2 && p7.note.find(p9.id) != std::string::npos,
+                  "memory: a close fact is kept, and the note names the other");
+            const auto re = add("the staging server for billing listens on port 7070.", p9.id);
+            check(re.deduped && re.id == p7.id && all().size() == 1,
+                  "memory: a restatement that also supersedes keeps the right record");
+
+            // What this build can't read is still the user's.
+            const fs::path file = mem::path_for(U);
+            const std::string newer = R"({"id":"aaaaaaaa","ts":1,"scope":"team","text":"from a newer xibe"})";
+            write_file(file, newer + "\n"
+                R"({"id":"bbbbbbbb","ts":1,"scope":"user","text":"forget me"})" "\n"
+                R"({"id":"cccccccc","ts":1,"scope":"user","text":"keep me","later":7})");  // no final newline
+            (void)add("added after a hand edit");
+            check(all().size() == 3, "memory: appending to a file with no final newline");
+            (void)with([&](const maya::unlocked& c) { return mem::forget_by_id(c, "bbbbbbbb"); });
+            (void)add("Keep me.");   // rewrites the record, which has a field we don't know
+            std::ifstream in(file);
+            const std::string now{std::istreambuf_iterator<char>(in), {}};
+            check(now.starts_with(newer + "\n") && now.find("forget me") == std::string::npos
+                      && now.find("\"later\":7") != std::string::npos
+                      && now.find("Keep me.") != std::string::npos,
+                  "memory: a rewrite keeps lines and fields it can't read");
+
+            const fs::path real = root / "dotfiles-memory.jsonl";
+            fs::rename(file, real);
+            fs::create_symlink(real, file);
+            (void)with([&](const maya::unlocked& c) { return mem::forget_by_id(c, "cccccccc"); });
+            check(fs::is_symlink(file) && all().size() == 1, "memory: a symlinked file stays a link");
+            (void)with([&](const maya::unlocked& c) { return mem::wipe(c, U); });
+            check(fs::file_size(real) == 0, "memory: a wipe leaves nothing");
+        }
         // Two threads appending distinct facts lose nothing.
         (void)with([&](const maya::unlocked& c) { return mem::wipe(c, U); });
         auto worker = [&](int t) {

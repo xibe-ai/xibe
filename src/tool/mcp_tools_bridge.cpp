@@ -89,9 +89,11 @@ struct XibeHttpClient final : mt::HttpClient {
         if (h == "metadata" || h == "metadata.google.internal") return true;
         if (h == "0") return true;
         if (h == "::1" || h == "::") return true;
-        if (h.starts_with("fc") || h.starts_with("fd")) return true;   // ULA
-        if (h.starts_with("fe8") || h.starts_with("fe9")
-            || h.starts_with("fea") || h.starts_with("feb")) return true; // link-local
+        // ULA and link-local. Only an address has a colon: fda.gov is a name.
+        if (h.find(':') != std::string::npos
+            && (h.starts_with("fc") || h.starts_with("fd")
+                || h.starts_with("fe8") || h.starts_with("fe9")
+                || h.starts_with("fea") || h.starts_with("feb"))) return true;
 
         // IPv4-mapped / -compatible IPv6 (::ffff:127.0.0.1, ::ffff:a9fe:a9fe,
         // ::127.0.0.1) resolve to the embedded IPv4 and are a classic SSRF

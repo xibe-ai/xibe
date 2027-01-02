@@ -6,6 +6,7 @@
 // itself isn't unit-tested (it needs a real tree); we test the pure
 // filter + frecency layer that runs on every keystroke.
 
+#include <maya/core/target.hpp>
 #include "xibe/workspace/files.hpp"
 
 #include <doctest/doctest.h>
@@ -14,9 +15,14 @@
 #include <algorithm>
 #include <cstdint>
 #include <ctime>
+#include <stop_token>
 #include <string>
 #include <thread>
 #include <vector>
+
+#if MAYA_OS_LINUX
+#  include <sched.h>
+#endif
 
 using xibe::filter_files;
 using xibe::note_file_referenced;
@@ -171,6 +177,30 @@ TEST_CASE("symbol matcher: one declaration per language, comments skipped") {
     CHECK(symbol_on_line("x = f(1);") == "");
     CHECK(symbol_on_line(std::string(600, 'a') + " f() {") == "");   // minified
 }
+
+#if MAYA_OS_LINUX
+TEST_CASE("prewarm priority: a stop, and its end, give the thread its priority back") {
+    // On a thread of its own: a lowered priority may be permanent.
+    std::thread([] {
+        sched_param p{};
+        if (::sched_setscheduler(0, SCHED_IDLE, &p) != 0
+            || ::sched_setscheduler(0, SCHED_OTHER, &p) != 0) {
+            MESSAGE("this system doesn't let a thread leave SCHED_IDLE");
+            return;
+        }
+        {
+            std::stop_source stop;
+            const xibe::PrewarmPriority idle{stop.get_token()};
+            CHECK(::sched_getscheduler(0) == SCHED_IDLE);
+            // Quit asks from another thread.
+            std::thread([&] { stop.request_stop(); }).join();
+            CHECK(::sched_getscheduler(0) == SCHED_OTHER);
+        }
+        { const xibe::PrewarmPriority idle{std::stop_token{}}; }
+        CHECK(::sched_getscheduler(0) == SCHED_OTHER);
+    }).join();
+}
+#endif
 
 TEST_CASE("prewarm walk bails promptly when cancelled") {
     namespace fs = std::filesystem;

@@ -36,6 +36,12 @@ out=$("$A" run "say hi" 2>"$S/err"); rc=$?
 check "plain: exit 0" "$rc" 0
 check "plain: stdout is only the answer" "$out" "hello from fake"
 
+# an answer that could not be written is not a success
+if [ -w /dev/full ]; then
+    "$A" run "say hi" >/dev/full 2>"$S/err"; check "full disk: exit 1" "$?" 1
+    grep -q "can't write the answer" "$S/err" && pass "full disk: says so" || fail "full disk: says so"
+fi
+
 # piped input with a prompt
 out=$(echo "some data" | "$A" run "summarize" 2>/dev/null); rc=$?
 check "pipe: exit 0" "$rc" 0
@@ -225,8 +231,11 @@ marker = "xibe_run_sig_%d" % os.getpid()
 # and not a symlink to sleep (rust coreutils on ubuntu 26.04 picks the tool
 # from argv[0], so it exited at once and the run ended before the signal).
 cmd = 'exec python3 -c "import time; time.sleep(40)" %s' % marker
+# A job a shell starts with & inherits SIGINT ignored, and xibe keeps an ignored
+# signal ignored, as it should: give it the default here however we were started.
 p = subprocess.Popen([a, "run", 'CALL shell ' + json.dumps({"command": cmd})],
-                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL)
+                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
+                     preexec_fn=lambda: signal.signal(getattr(signal, name), signal.SIG_DFL))
 time.sleep(2.0)
 t0 = time.time()
 p.send_signal(getattr(signal, name))

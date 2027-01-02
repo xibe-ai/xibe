@@ -157,6 +157,25 @@ std::optional<maya::Element> agent_window(const Model& m, int cols) {
 }  // namespace
 
 maya::Element view(const Model& m) {
+    // ── Terminal dimensions for the BUILD phase ──
+    // maya's run loop calls P::view(model) BEFORE Runtime::render
+    // installs the sized RenderContext, so the view installs one itself.
+    // The size comes from the Model (TerminalResized, fed by the host), so
+    // a view is a function of the Model and nothing else: every panel and
+    // tool body below reads available_width()/available_height(), never
+    // the tty. A parent context still wins (a nested render, or a test
+    // harness driving simulated dims).
+    int cols = 0, rows = 0;
+    if (maya::have_render_context()) {
+        cols = maya::available_width();
+        rows = maya::available_height();
+    } else {
+        cols = m.ui.term_cols;
+        rows = m.ui.term_rows;
+    }
+    if (cols <= 0) cols = 80;
+    if (rows <= 0) rows = 24;
+
     // Apply the appearance prefs before painting anything.
     //
     // The reducer is pure — it cannot reach the runtime — so the swap lands
@@ -192,8 +211,10 @@ maya::Element view(const Model& m) {
         // motion by the StreamingMarkdown setup deep in turn.cpp. Publishing
         // here keeps them a pure projection of the Model — refreshed every
         // frame, written nowhere else.
-        ui_prefs::publish(m.d.ui());
-        maya::look::set_shape(m.d.ui().shape);
+        auto prefs = m.d.ui();
+        prefs.compact_turns = ui_prefs::compact_layout(prefs, rows);
+        ui_prefs::publish(prefs);
+        maya::look::set_shape(prefs.shape, prefs.compact_turns);
         maya::look::set_thinking(m.d.ui().activity);
         // Paths in tool cards are shown relative to these (Model::env,
         // captured at launch), so the view never asks the OS for its cwd.
@@ -219,25 +240,6 @@ maya::Element view(const Model& m) {
         maya::set_syntax_highlighting(m.d.ui().syntax);
     }
 
-    // ── Terminal dimensions for the BUILD phase ──
-    // maya's run loop calls P::view(model) BEFORE Runtime::render
-    // installs the sized RenderContext, so the view installs one itself.
-    // The size comes from the Model (TerminalResized, fed by the host), so
-    // a view is a function of the Model and nothing else: every panel and
-    // tool body below reads available_width()/available_height(), never
-    // the tty. A parent context still wins (a nested render, or a test
-    // harness driving simulated dims).
-    int cols = 0, rows = 0;
-    if (maya::have_render_context()) {
-        cols = maya::available_width();
-        rows = maya::available_height();
-    } else {
-        cols = m.ui.term_cols;
-        rows = m.ui.term_rows;
-    }
-    if (cols <= 0) cols = 80;
-    if (rows <= 0) rows = 24;
-
     // ── Phase 1: configs + overlay under the REAL dimensions ──
     // The welcome clamp (welcome_screen_config) must see the true
     // terminal height to size its row budget.
@@ -259,6 +261,9 @@ maya::Element view(const Model& m) {
             alc.viewport_rows       = rows;
         }
         alc.composer      = composer_config(m);
+        // From the card's first frame, also while prompt_waits: dropping the
+        // box later would shrink a frame whose top is already in scrollback.
+        alc.composer_hidden = !m.ui.agent_view && prompt_cramped(m);
         alc.status_bar    = status_bar_config(m);
         overlay = pick_panel(m);
     }

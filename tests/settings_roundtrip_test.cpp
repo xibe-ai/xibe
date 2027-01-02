@@ -488,7 +488,62 @@ TEST_CASE("settings safety: a file broken by someone else after load is not over
     std::string now;
     { std::ifstream f(home.dir / "settings.json"); now.assign(std::istreambuf_iterator<char>(f), {}); }
     CHECK(now == broken);
+    CHECK(persistence::settings_problem().find("settings.json") != std::string::npos);
+
+    // This session's record is the user's own, so once the file parses again
+    // the next save goes through, without a restart.
+    { std::ofstream(home.dir / "settings.json") << R"({"ui":{"theme":"nord"}})"; }
+    maya::thread_root([&](const maya::unlocked& c) {
+        CHECK(persistence::save_settings(io, c, s).empty());
+    });
+    CHECK(persistence::settings_problem().empty());
+    CHECK(persistence::load_settings(io).ui.theme == "gruvbox");
 }
+
+TEST_CASE("settings safety: a broken file says why, and doesn't take the keys with it") {
+    TmpHome home{"why"};
+    const auto io = ::xibe::IoAccess::grant();
+    xibe::store::Settings start;
+    start.provider_keys["groq"] = "gsk-1";
+    (void)save_and_reload(start);
+    // Cut off half way, as a full disk or a hand edit leaves it.
+    { std::ofstream(home.dir / "settings.json") << R"({"favorite_models":["x")"; }
+
+    auto s = persistence::load_settings(io);
+    CHECK(persistence::settings_problem().find("parse error") != std::string::npos);
+    CHECK(s.provider_keys["groq"] == "gsk-1");
+    s.provider_keys["openai"] = "sk-2";
+    maya::thread_root([&](const maya::unlocked& c) {
+        CHECK(!persistence::save_settings(io, c, s).empty());   // and the caller is told
+    });
+    const auto again = persistence::load_settings(io);
+    CHECK(again.provider_keys.at("groq") == "gsk-1");
+    CHECK(again.provider_keys.at("openai") == "sk-2");
+
+    // Every launch meets the same broken file; one copy of it is enough.
+    int copies = 0;
+    for (const auto& e : fs::directory_iterator(home.dir))
+        copies += e.path().filename().string().starts_with("settings.json.unreadable-");
+    CHECK(copies == 1);
+}
+
+#if !MAYA_OS_WINDOWS
+TEST_CASE("settings safety: a symlinked settings.json stays a link") {
+    TmpHome home{"symlink"};
+    const auto io = ::xibe::IoAccess::grant();
+    fs::create_directories(home.dir / "dotfiles");
+    const auto real = home.dir / "dotfiles" / "settings.json";
+    // Relative, and the target doesn't exist yet: both are ordinary dotfiles.
+    fs::create_symlink("dotfiles/settings.json", home.dir / "settings.json");
+    for (const char* theme : {"nord", "gruvbox"}) {
+        auto s = persistence::load_settings(io);
+        s.ui.theme = theme;
+        CHECK(save_and_reload(s).ui.theme == theme);
+        CHECK(fs::is_symlink(home.dir / "settings.json"));
+        CHECK(fs::is_regular_file(real));
+    }
+}
+#endif
 
 TEST_CASE("settings safety: a newer version's keys survive an older build's save") {
     // xibe 1.1 writes "future_setting"; this build doesn't know it. Saving
@@ -581,6 +636,34 @@ TEST_CASE("settings round-trip: prefill presets, custom configs and the default"
     const auto text = settings_json();
     CHECK(text.find("\"git_rebase\"") != std::string::npos);
     CHECK(text.find("\"custom\"") != std::string::npos);
+}
+
+TEST_CASE("settings load: a value of the wrong type costs only that setting") {
+    TmpHome home{"wrong-type"};
+    const auto io = ::xibe::IoAccess::grant();
+    std::ofstream(home.dir / "settings.json")
+        << R"({"profile":"ask","provider":"groq","model_id":"m1","auto_title":false,)"
+           R"("rag":{"skills":"yes","mmr":false},"smart":{"enabled":1}})";
+    const auto s = persistence::load_settings(io);
+    CHECK(s.provider == "groq");
+    CHECK(s.model_id.value == "m1");
+    CHECK_FALSE(s.auto_title);
+    CHECK_FALSE(s.rag.mmr);
+    CHECK(s.profile == xibe::Profile::Ask);      // never looser than what was meant
+    CHECK_FALSE(persistence::settings_file_unreadable());
+    int copies = 0;                              // the next save replaces the bad values
+    for (const auto& e : fs::directory_iterator(home.dir))
+        copies += e.path().filename().string().starts_with("settings.json.unreadable-");
+    CHECK(copies == 1);
+    const std::string why = persistence::settings_ignored();
+    for (const char* key : {"profile", "skills", "enabled"})
+        CHECK(why.find(key) != std::string::npos);
+
+    std::ofstream(home.dir / "settings.json") << R"({"profile":7})";
+    CHECK(persistence::load_settings(io).profile == xibe::Profile::Ask);
+    std::ofstream(home.dir / "settings.json") << R"({"provider":"groq"})";
+    CHECK(persistence::load_settings(io).profile == xibe::Profile::Write);
+    CHECK(persistence::settings_ignored().empty());
 }
 
 TEST_CASE("settings load: a broken prefill block falls back to the default") {

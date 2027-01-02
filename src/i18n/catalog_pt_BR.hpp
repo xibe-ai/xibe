@@ -37,7 +37,7 @@ inline constexpr std::string_view kPortugueseBR = R"JSON({
   "appearance.color":        { "text": "Cor" },
   "appearance.layout":       { "text": "Layout" },
   "appearance.prose_width":  { "text": "Largura do texto" },
-  "appearance.compact":      { "text": "Turnos compactos" },
+  "appearance.compact":      { "text": "Layout compacto" },
   "appearance.thread_preview": { "text": "Prévia da conversa" },
   "appearance.foreign_sessions": { "text": "Sessões do Codex e Claude" },
   "appearance.motion":       { "text": "Animação" },
@@ -46,7 +46,7 @@ inline constexpr std::string_view kPortugueseBR = R"JSON({
 
   "appearance.help.scheme":      { "text": "native mantém as cores do seu terminal · Enter para explorar" },
   "appearance.help.prose_width": { "text": "quebrar o texto em N colunas · 0 = largura total" },
-  "appearance.help.compact":     { "text": "remover a linha em branco entre os turnos" },
+  "appearance.help.compact":     { "text": "a mesma conversa em menos linhas" },
   "appearance.help.thread_preview": { "text": "mostrar a conversa selecionada no ^J" },
   "appearance.help.foreign_sessions": { "text": "listar no ^J para continuar aqui" },
   "appearance.help.syntax":      { "text": "colorir os blocos de código por linguagem" },

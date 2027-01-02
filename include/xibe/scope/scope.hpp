@@ -260,6 +260,12 @@ struct Approvals {
 // changes, so the approval no longer matches: the MCPoison re-gate.
 [[nodiscard]] std::string content_hash(std::string_view bytes) noexcept;
 
+// What an approval of a PROJECT's content is stored as: the content and the
+// project it was approved in. `./scripts/mcp.sh` and `npm run mcp` are the
+// same bytes in every repo and run a different program in each, so a fork
+// must not inherit the approval given to the original. Empty stays empty.
+[[nodiscard]] std::string project_approval(std::string_view content_sha);
+
 // Total: (source, content, approvals) → Trust. Explicit/User are implicitly
 // Trusted (the human placed them). Project/Local carrying executable config
 // start Pending and become Trusted only when THIS content hash is approved.

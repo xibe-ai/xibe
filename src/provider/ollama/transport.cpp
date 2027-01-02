@@ -34,6 +34,7 @@
 #include "xibe/provider/stream_scaffold.hpp"
 #include "xibe/provider/usage.hpp"
 #include "xibe/provider/msg_shared.hpp"
+#include "xibe/provider/wire/tool_calls.hpp"   // mint_tag
 #include "xibe/provider/wire.hpp"
 #include "xibe/provider/debug.hpp"
 #include "xibe/provider/openai/transport.hpp"
@@ -92,6 +93,7 @@ struct StreamCtx {
     // native frames (whole message objects) run bigger than SSE deltas.
     wire::LineFramer framer{256 * 1024};
     int         tool_seq = 0; // uniquifies synthesised tool-call ids
+    std::string mint = wire::mint_tag();   // and this, across requests
     StopReason  stop_reason = StopReason::Unspecified;
     bool        terminated  = false;
 
@@ -391,7 +393,7 @@ using wire::could_be_tool_json;
     std::string args = args_obj.is_object() || args_obj.is_array()
         ? args_obj.dump() : "{}";
 
-    std::string call_id = "call_salvaged_" + std::to_string(ctx.salvage_seq++);
+    std::string call_id = "call_salvaged_" + std::to_string(ctx.salvage_seq++) + "_" + ctx.mint;
     ctx.sink(StreamToolUseStart{ToolCallId{call_id}, ToolName{name}});
     ctx.sink(StreamToolUseDelta{ToolCallId{call_id}, args});
     ctx.sink(StreamToolUseEnd{ToolCallId{call_id}});
@@ -1005,7 +1007,7 @@ void handle_message(StreamCtx& ctx, const json& message) {
             if (name.empty()) continue;
             if (call_id.empty())
                 call_id = "call_ollama_" + std::to_string(ctx.tool_seq++)
-                        + "_" + std::to_string(idx);
+                        + "_" + std::to_string(idx) + "_" + ctx.mint;
             ++idx;
             // Repair common wrong arg keys even on the NATIVE channel — a weak
             // model that earned the structured path can still name `command`

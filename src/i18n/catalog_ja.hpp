@@ -53,7 +53,7 @@ inline constexpr std::string_view kJapanese = R"JSON({
 
   "appearance.help.scheme":      { "text": "native は端末自身の色を保ちます · Enter で一覧" },
   "appearance.help.prose_width": { "text": "本文を N 桁で折り返す · 0 = 全幅" },
-  "appearance.help.compact":     { "text": "ターンの間の空行を省く" },
+  "appearance.help.compact":     { "text": "同じ会話を少ない行数で表示" },
   "appearance.help.thread_preview": { "text": "^J で選択中のスレッドを表示" },
   "appearance.help.foreign_sessions": { "text": "^J に表示してここで続ける" },
   "appearance.help.syntax":      { "text": "コードブロックを言語ごとに色分けする" },

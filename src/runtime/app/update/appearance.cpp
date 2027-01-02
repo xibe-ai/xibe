@@ -298,7 +298,7 @@ namespace {
             // The settings writer omits a value equal to Prefs{}'s default,
             // so the default shape writes nothing on its own.
         }
-        maya::look::set_shape(p.shape);
+        maya::look::set_shape(p.shape, up::compact_layout(p, m.ui.term_rows));
         // A filled shape changes row HEIGHTS (no rail box, panels in place
         // of a card frame), so like density and compact turns it is
         // forward-only: turns already settled -- whose rows may be in the

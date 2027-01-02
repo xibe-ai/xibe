@@ -52,7 +52,7 @@ This page lists every tool the model can call. Each tool has its own display. Di
 | `git_stash` | Write | Shelve or restore uncommitted work. |
 | `git_rebase` | Write | Rebase onto a ref, or continue, skip or abort a rebase. |
 | `git_cherry_pick` | Write | Apply existing commits onto HEAD. |
-| `remember` / `forget` | Write | Save or remove facts that last across sessions. Near-duplicates are merged, but a negation ("never" vs "always") keeps them apart. `forget` matches text case-insensitively and can be limited to one `scope`. |
+| `remember` / `forget` | Write | Save or remove facts that last across sessions. Saying the same fact again refreshes it; one that differs by even a word (a port, a name, "never") is kept as its own fact, and the model is told which one it is close to so it can replace it. `forget` matches text case-insensitively and can be limited to one `scope`. |
 | `wipe_memory` | Write | Clear every remembered fact in a scope. Asks for confirmation. |
 | `tool_search` | Pure | Find and load tools that aren't loaded yet: plugin tools, and under the core and lean profiles the built-ins outside their core set. Only present when some load on demand. A found tool stays loaded for the conversation. See [how tools load](/docs/plugins#how-tools-load). |
 

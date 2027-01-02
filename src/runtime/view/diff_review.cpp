@@ -1,3 +1,4 @@
+#include "xibe/tool/util/utf8.hpp"
 #include "xibe/runtime/view/diff_review.hpp"
 #include "xibe/util/digits.hpp"
 
@@ -281,7 +282,7 @@ maya::Element diff_review(const Model& m) {
     for (int hi = hunk_top; hi < hunk_top + hunk_win; ++hi) {
         const auto& hk = fc.hunks[static_cast<std::size_t>(hi)];
         const bool sel = hi == cursor->hunk_index;
-        auto lines = parse_hunk(hk.patch, old_n, new_n, hk.old_start, hk.new_start);
+        auto lines = parse_hunk(tools::util::to_valid_utf8(hk.patch), old_n, new_n, hk.old_start, hk.new_start);
         if (sel) pair_changes(lines);
         DR::Change ch;
         ch.status  = status_of(hk.status);
@@ -309,7 +310,7 @@ maya::Element diff_review(const Model& m) {
                 const auto line = src.substr(p, nl - p);
                 if (!line.empty() && line[0] != ' ' && line[0] != '\t' && line[0] != '}'
                     && line[0] != '{' && line[0] != '#' && line[0] != '/' && line[0] != '*')
-                    ch.scope = std::string{line.substr(0, 60)};
+                    ch.scope = tools::util::to_valid_utf8(std::string{line.substr(0, 60)});
                 p = nl + 1;
             }
             while (!ch.scope.empty() && (ch.scope.back() == '{' || ch.scope.back() == ' ' || ch.scope.back() == '\r'))

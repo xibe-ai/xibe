@@ -4,6 +4,7 @@
 // ExecutingTool. Kept out of update.cpp so the reducer orchestrator stays
 // easy to read.
 
+#include "xibe/tool/util/call_leak.hpp"
 #include "xibe/runtime/app/update/internal.hpp"
 #include "xibe/runtime/app/update.hpp"   // stale_stream_event
 #include "xibe/runtime/app/update/param_tag_repair.hpp"
@@ -110,7 +111,7 @@ constexpr int kMaxTruncationRetries = 2;
 // time to the total. Called when the answer starts, a tool starts, or the
 // turn ends some other way (finish, error, cancel), so the "Thinking" header
 // and its clock can't keep running on a turn that's over.
-static void seal_thinking(Model& m, std::chrono::steady_clock::time_point now) {
+void seal_thinking(Model& m, std::chrono::steady_clock::time_point now) {
     if (m.d.current.messages.empty()) return;
     auto& msg = m.d.current.messages.back();
     if (msg.role != Role::Assistant || msg.reasoning_started_ms == 0) return;
@@ -559,12 +560,7 @@ Cmd finalize_turn(Model& m, StopReason stop_reason) {
         // function, but tailored: we're already Idle, no pending tools
         // to kick.
         if (queued_about_to_fire) {
-            auto& head = m.ui.composer.queued.front();
-            m.ui.composer.text        = std::move(head.text);
-            m.ui.composer.attachments = std::move(head.attachments);
-            m.ui.composer.cursor      = static_cast<int>(m.ui.composer.text.size());
-            m.ui.composer.queued.erase(m.ui.composer.queued.begin());
-            auto sub_cmd = submit_message(m);
+            auto sub_cmd = submit_next_queued(m);
             return Cmd::batch(std::move(save), std::move(sub_cmd));
         }
         // A goal review held off while the context was compacted; the
@@ -729,6 +725,15 @@ Cmd finalize_turn(Model& m, StopReason stop_reason) {
             AGT_LOG(Wire, Warn, "stream.empty_turn",
                     "terminal stop with no content stop_reason={}",
                     to_string(stop_reason));
+        }
+        // Not empty, but nothing ran: the model wrote its call into the answer
+        // and the turn is over. Without this it looks like work under way.
+        if (last.role == Role::Assistant && last.tool_calls.empty() && !last.error
+            && stop_reason != StopReason::ToolUse
+            && tools::util::ends_in_written_call(last.text)) {
+            last.error = "the model wrote a tool call as text, so nothing ran "
+                         "\xc2\xb7 ask it to go on, or pick another model";
+            AGT_LOG(Model, Warn, "stream.written_call", "model={}", m.d.model_id.value);
         }
 
         // Pre-settle StreamingMarkdown so the message's rendered height
@@ -1101,16 +1106,15 @@ Cmd finalize_turn(Model& m, StopReason stop_reason) {
         m.d.pending_bg_notices.clear();
         for (auto& r : m.d.pending_agent_reports) notices.push_back(std::move(r));
         m.d.pending_agent_reports.clear();
-        return Cmd::batch(std::move(kp), deliver_bg_notices_idle(m, std::move(notices)));
+        kp = Cmd::batch(std::move(kp), deliver_bg_notices_idle(m, std::move(notices)));
+        // Only a notice that started a turn ends this here. One that was just
+        // noted (background_notify=message, a job you stopped) leaves the
+        // queue and an armed loop to go on below.
+        if (!m.s.is_idle()) return kp;
     }
 
     if (m.s.is_idle() && !m.ui.composer.queued.empty()) {
-        auto& head = m.ui.composer.queued.front();
-        m.ui.composer.text        = std::move(head.text);
-        m.ui.composer.attachments = std::move(head.attachments);
-        m.ui.composer.cursor      = static_cast<int>(m.ui.composer.text.size());
-        m.ui.composer.queued.erase(m.ui.composer.queued.begin());
-        auto sub_cmd = submit_message(m);
+        auto sub_cmd = submit_next_queued(m);
         return Cmd::batch(std::move(kp), std::move(sub_cmd));
     }
 
@@ -1328,6 +1332,66 @@ std::string retry_reason(provider::ErrorClass klass, std::string_view msg) {
                                                         : "provider error";
     if (s.size() > 80) return std::string{s.substr(0, 79)} + "\xe2\x80\xa6";
     return std::string{s};
+}
+
+// The turn stops here (Esc, quitting, a signal, the window closing): keep what
+// the reply said so far, mark it as cut off, and settle its tool calls.
+void settle_interrupted(Model& m) {
+    if (m.d.current.messages.empty()
+        || m.d.current.messages.back().role != Role::Assistant) return;
+    auto& last = m.d.current.messages.back();
+    if (!last.pending_stream.empty()) {
+        last.streaming_text += last.pending_stream;
+        last.pending_stream.clear();
+    }
+    if (!last.streaming_text.empty()) {
+        if (last.text.empty()) last.text = std::move(last.streaming_text);
+        else                   last.text += std::move(last.streaming_text);
+        std::string{}.swap(last.streaming_text);
+    }
+    // Keep what was said, and say it was cut off: the next
+    // request carries this text, and the model should know it
+    // stopped mid-thought because the user stopped it.
+    if (!last.text.empty() && !last.text.ends_with(Message::kInterruptedMarker))
+        last.text += Message::kInterruptedMarker;
+    // A call whose arguments were still streaming never became a
+    // call: drop it, so no half-built tool_use reaches the wire.
+    // Calls whose arguments completed stay, settled as cancelled
+    // below (each still gets its tool_result).
+    std::erase_if(last.tool_calls, [](const ToolUse& tc) {
+        return tc.is_pending() && !tc.args_streaming.empty();
+    });
+    // Pre-settle StreamingMarkdown to lock the message's
+    // height before the next view() runs. See finalize_turn
+    // and StreamError for the full rationale.
+    if (!last.text.empty()) {
+        auto& cache = m.ui.view_cache.message_md(m.d.current.id, last.id);
+        if (!cache.streaming)
+            cache.streaming = std::make_shared<maya::StreamingMarkdown>();
+        cache.streaming->set_content(last.text);
+        cache.streaming->finish();
+    }
+    for (auto& tc : last.tool_calls) {
+        // settle_failed, not a bare Failed{}. This catches RUNNING
+        // tools too -- Esc lands mid-execution -- and a bare
+        // Failed{} drops their window, so a tool that really ran
+        // 40 s before the cancel vanished from tool time. The
+        // opposite failure of the laundering bug, same root:
+        // the window has to be carried across the overwrite, and
+        // carried only if it was ever recorded.
+        if (!tc.is_terminal())
+            tc.settle_cancelled(m.now);
+        std::string{}.swap(tc.args_streaming);
+    }
+    if (last.text.empty() && last.tool_calls.empty()) {
+        // The message carried nothing but a (possibly cached)
+        // reveal widget from its brief streaming life. Drop its
+        // cache entry BEFORE the pop so a removed message can't
+        // orphan an entry in either home (primary + "#r").
+        m.ui.view_cache.drop(m.d.current.id, last.id);
+        m.ui.view_cache.drop(m.d.current.id, MessageId{last.id.value + "#r"});
+        m.d.current.messages.pop_back();
+    }
 }
 
 Cmd stream_update(Model& m, msg::StreamMsg sm) {
@@ -2302,6 +2366,10 @@ Cmd stream_update(Model& m, msg::StreamMsg sm) {
             }
             seal_thinking(m, m.now);
             auto cmd = finalize_turn(m, e.stop_reason);
+            if (e.unmarked && m.s.is_idle())
+                cmd = Cmd::batch(std::move(cmd), set_status_toast(m,
+                    "the server closed without an end marker \xc2\xb7 this reply may be cut short",
+                    std::chrono::seconds{12}));
             // A local router loads the model on the first request, so only
             // now can it report the served window. Probe the model that just
             // ran, while it's still the resident one. Cheap: a no-op Cmd for
@@ -2577,17 +2645,8 @@ Cmd stream_update(Model& m, msg::StreamMsg sm) {
                 // launch_stream's soft-trim will fit them onto the
                 // wire. Better to give the user their reply than to
                 // leave their typing stuck behind a dead compaction.
-                if (!m.ui.composer.queued.empty()) {
-                    auto& head = m.ui.composer.queued.front();
-                    m.ui.composer.text        = std::move(head.text);
-                    m.ui.composer.attachments = std::move(head.attachments);
-                    m.ui.composer.cursor      = static_cast<int>(m.ui.composer.text.size());
-                    m.ui.composer.queued.erase(m.ui.composer.queued.begin());
-                    auto sub_cmd = submit_message(m);
-                    return Cmd::batch(
-                        std::move(status_cmd), std::move(sub_cmd));
-                }
-                return status_cmd;
+                auto sub_cmd = submit_next_queued(m);   // nothing when empty
+                return Cmd::batch(std::move(status_cmd), std::move(sub_cmd));
             }
 
             // Worker thread is unwinding; drop the token so the next turn
@@ -3414,7 +3473,7 @@ Cmd stream_update(Model& m, msg::StreamMsg sm) {
                     std::chrono::duration_cast<std::chrono::milliseconds>(ttl)
                         + std::chrono::milliseconds{50},
                     Msg{ClearStatus{stamp}});
-                return status_cmd;
+                return Cmd::batch(std::move(status_cmd), recall_queue(m));
             }
         },
         [&](RetryStream) -> Cmd {
@@ -3444,6 +3503,7 @@ Cmd stream_update(Model& m, msg::StreamMsg sm) {
             // Compaction-cancel: nothing was ever appended to the
             // transcript, so discard the off-transcript buffer and keep the
             // pre-compaction transcript intact.
+            const bool was_compacting = m.s.compacting;
             if (m.s.compacting) {
                 m.s.compacting              = false;
                 m.s.compaction_target_index = 0;
@@ -3451,65 +3511,10 @@ Cmd stream_update(Model& m, msg::StreamMsg sm) {
             }
 
             // Salvage partial assistant work and finalise in-flight tool calls.
+            // Not after a compaction: the last reply was finished before it
+            // started, and is not the thing that was interrupted.
             auto now = m.now;
-            if (!m.d.current.messages.empty()
-                && m.d.current.messages.back().role == Role::Assistant) {
-                auto& last = m.d.current.messages.back();
-                if (!last.pending_stream.empty()) {
-                    last.streaming_text += last.pending_stream;
-                    last.pending_stream.clear();
-                }
-                if (!last.streaming_text.empty()) {
-                    if (last.text.empty()) last.text = std::move(last.streaming_text);
-                    else                   last.text += std::move(last.streaming_text);
-                    std::string{}.swap(last.streaming_text);
-                }
-                // Keep what was said, and say it was cut off: the next
-                // request carries this text, and the model should know it
-                // stopped mid-thought because the user stopped it.
-                if (!last.text.empty() && !last.text.ends_with(Message::kInterruptedMarker))
-                    last.text += Message::kInterruptedMarker;
-                // A call whose arguments were still streaming never became a
-                // call: drop it, so no half-built tool_use reaches the wire.
-                // Calls whose arguments completed stay, settled as cancelled
-                // below (each still gets its tool_result).
-                std::erase_if(last.tool_calls, [](const ToolUse& tc) {
-                    return tc.is_pending() && !tc.args_streaming.empty();
-                });
-                // Pre-settle StreamingMarkdown to lock the message's
-                // height before the next view() runs. See finalize_turn
-                // and StreamError for the full rationale.
-                if (!last.text.empty()) {
-                    auto& cache = m.ui.view_cache.message_md(
-                        m.d.current.id, last.id);
-                    if (!cache.streaming)
-                        cache.streaming = std::make_shared<maya::StreamingMarkdown>();
-                    cache.streaming->set_content(last.text);
-                    cache.streaming->finish();
-                }
-                for (auto& tc : last.tool_calls) {
-                    // settle_failed, not a bare Failed{}. This catches RUNNING
-                    // tools too -- Esc lands mid-execution -- and a bare
-                    // Failed{} drops their window, so a tool that really ran
-                    // 40 s before the cancel vanished from tool time. The
-                    // opposite failure of the laundering bug, same root:
-                    // the window has to be carried across the overwrite, and
-                    // carried only if it was ever recorded.
-                    if (!tc.is_terminal())
-                        tc.settle_cancelled(now);
-                    std::string{}.swap(tc.args_streaming);
-                }
-                if (last.text.empty() && last.tool_calls.empty()) {
-                    // The message carried nothing but a (possibly cached)
-                    // reveal widget from its brief streaming life. Drop its
-                    // cache entry BEFORE the pop so a removed message can't
-                    // orphan an entry in either home (primary + "#r").
-                    m.ui.view_cache.drop(m.d.current.id, last.id);
-                    m.ui.view_cache.drop(m.d.current.id,
-                                         MessageId{last.id.value + "#r"});
-                    m.d.current.messages.pop_back();
-                }
-            }
+            if (!was_compacting) settle_interrupted(m);
 
             m.d.pending_permission.reset();
             m.d.pending_question.reset();

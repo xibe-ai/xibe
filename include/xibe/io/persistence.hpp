@@ -151,11 +151,19 @@ void debug_forget_saved(const maya::below<maya::leaf>&, const ThreadId& id);
 // call it.
 void debug_set_settings_baseline(std::string_view json_text);
 
-// True when settings.json exists but could not be read at the last load.
-// While set, save_settings writes nothing (the record is defaults, and
-// would replace every setting); the unreadable file was copied aside as
-// settings.json.unreadable-<time>.
+// True when settings.json exists but could not be read. While the last LOAD
+// failed, save_settings writes nothing (the record is defaults, and would
+// replace every setting); the unreadable file was copied aside as
+// settings.json.unreadable-<content hash>.
 [[nodiscard]] bool settings_file_unreadable() noexcept;
+
+// One sentence for the user when settings can't be read or saved: which file
+// and why. Empty when all is well.
+[[nodiscard]] std::string settings_problem();
+
+// One sentence naming settings the last load skipped because their value has
+// the wrong type. Empty when there were none.
+[[nodiscard]] std::string settings_ignored();
 
 // Test hook: set the provider-key map this process "last loaded", as a
 // second instance would remember it. See the vault merge in save_settings.
@@ -169,8 +177,8 @@ void debug_set_keys_baseline(const std::map<std::string, std::string>& keys);
 [[nodiscard]] store::Settings load_settings(Io);
 // Write settings.json, then tell the settings cache (on_settings_written) so
 // it drops its copy. The cache's reaction drains its queue -- a wait -- so
-// this needs `unlocked`.
-void save_settings(Io, const maya::unlocked&, const store::Settings& s);
+// this needs `unlocked`. Returns why it was not saved; empty on success.
+std::string save_settings(Io, const maya::unlocked&, const store::Settings& s);
 // The same write WITHOUT telling the cache: for the cache itself, whose own
 // write must not invalidate it. Takes only the settings lane.
 void save_settings_quiet(Io, const lock_levels::below_file_lane&, const store::Settings& s);

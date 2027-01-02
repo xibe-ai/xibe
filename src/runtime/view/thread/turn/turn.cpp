@@ -2011,13 +2011,17 @@ maya::Turn::Config turn_config(const Message& msg, std::size_t msg_idx,
     cfg.continuation = continuation;
     // A real prompt (the synthetic cards below turn this back off).
     cfg.from_user    = msg.role == Role::User;
-    cfg.meta         = format_turn_meta(msg, turn_num,
+    // A prompt has no number: it sits above the reply that carries it, and the
+    // count so far would name the turn before.
+    cfg.meta         = format_turn_meta(msg, msg.role == Role::User ? 0 : turn_num,
                           msg.role == Role::Assistant
                               ? assistant_elapsed(msg, m)
                               : std::nullopt,
                           m.wall_at(maya::anim_now()),
                           /*checkpoint=*/msg.role == Role::User
-                              && msg.checkpoint_id.has_value());
+                              && msg.checkpoint_id.has_value() && !maya::look::dense());
+    // Dense: no title row, the glyph leads the text (see maya::Turn).
+    if (maya::look::dense() && msg.typed_by_user()) cfg.label.clear();
     if (!meta_override.empty()) cfg.meta = std::string{meta_override};
     // A steer (#166) went in mid-turn, between a tool and the next step.
     // Without the tag it reads as a prompt the agent then ignored the turn
@@ -2718,8 +2722,9 @@ bool run_closes_with_panel(const std::vector<Message>& messages,
     to = std::min(to, messages.size());
     if (from >= to) return false;
     const Message& last = messages[to - 1];
-    // A prompt is a panel; a synthetic User card is not.
-    if (last.role == Role::User) return last.typed_by_user();
+    // A prompt is a panel; a synthetic User card is not, nor is a prompt in
+    // the dense layout (no edges to share a row with).
+    if (last.role == Role::User) return last.typed_by_user() && !maya::look::dense();
     // An assistant run ends with its last sub-turn's tool panel, unless an
     // error banner closes the turn under it. A last sub-turn with no calls
     // ends in prose (or is still empty): no panel.
@@ -2737,9 +2742,14 @@ bool gap_before_run(const std::vector<Message>& messages, std::size_t i,
     std::size_t from = i - 1;
     if (messages[from].role == Role::Assistant)
         while (from > 0 && messages[from - 1].role == Role::Assistant) --from;
-    const bool before = next_is_prompt
+    const bool dense = maya::look::dense();
+    // Dense: a reply opens right under the prompt it answers.
+    if (dense && i < messages.size() && messages[i].role == Role::Assistant
+        && messages[from].typed_by_user())
+        return false;
+    const bool before = !dense && (next_is_prompt
         ? *next_is_prompt
-        : i < messages.size() && messages[i].typed_by_user();
+        : i < messages.size() && messages[i].typed_by_user());
     return maya::Conversation::gap_between(run_closes_with_panel(messages, from, i), before);
 }
 

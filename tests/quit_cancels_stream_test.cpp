@@ -64,6 +64,37 @@ TEST_CASE("Quit cancels the in-flight stream token") {
           "Quit trips the active turn's cancel token so teardown doesn't block");
 }
 
+TEST_CASE("Quit and a signal keep what the reply said so far") {
+    install_stub_deps();
+    for (const bool signal : {false, true}) {
+        A::Model m;
+        A::Message assistant;
+        assistant.role           = A::Role::Assistant;
+        assistant.streaming_text = "half an ";
+        assistant.pending_stream = "answer";
+        m.d.current.messages.push_back(std::move(assistant));
+        m.s.phase = A::phase::Streaming{A::phase::Active{}};
+        auto [next, cmd] = D::step(::xibe::app::detail::meta_update, std::move(m),
+                                   signal ? A::msg::MetaMsg{A::Terminated{143}} : A::msg::MetaMsg{A::Quit{}});
+        (void)cmd;
+        const std::string& text = next.d.current.messages.back().text;
+        check(text.starts_with("half an answer"), "the unfinished reply becomes the saved text");
+        check(text.ends_with(A::Message::kInterruptedMarker), "and says it was cut off");
+    }
+}
+
+TEST_CASE("Quit while idle leaves the last reply alone") {
+    install_stub_deps();
+    A::Model m;
+    A::Message assistant;
+    assistant.role = A::Role::Assistant;
+    assistant.text = "done";
+    m.d.current.messages.push_back(std::move(assistant));
+    auto [next, cmd] = D::step(::xibe::app::detail::meta_update, std::move(m), A::Terminated{129});
+    (void)cmd;
+    check(next.d.current.messages.back().text == "done", "a finished reply gets no marker");
+}
+
 TEST_CASE("Quit with no active stream is safe") {
     install_stub_deps();
     // Idle model: no active_ctx. Quit must not crash on the null cancel path.

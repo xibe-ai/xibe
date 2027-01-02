@@ -263,6 +263,19 @@ struct SupersededReads {
     }
 };
 
+// Ids that name more than one result of the conversation. Some gateways mint
+// "bash:0" for the first call of every request, so an id alone can't say which
+// result is meant: acting on one would fade or blank the newest of them too.
+[[nodiscard]] inline std::unordered_set<std::string>
+repeated_ids(const std::vector<Message>& msgs) {
+    std::unordered_set<std::string> seen, twice;
+    for (const auto& m : msgs)
+        if (m.role == Role::Assistant)
+            for (const auto& tc : m.tool_calls)
+                if (!seen.insert(tc.id.value).second) twice.insert(tc.id.value);
+    return twice;
+}
+
 [[nodiscard]] inline SupersededReads
 supersede_reads(const std::vector<Message>& msgs, std::size_t end) {
     end = std::min(end, msgs.size());
@@ -324,6 +337,11 @@ supersede_reads(const std::vector<Message>& msgs, std::size_t end) {
             if (ok_read) bucket.push_back({tc.id.value, span, mi});
         }
     }
+    if (!out.collapsed.empty() || !out.stale.empty())
+        for (const auto& id : repeated_ids(msgs)) {
+            out.collapsed.erase(id);
+            out.stale.erase(id);
+        }
     return out;
 }
 
@@ -413,6 +431,7 @@ struct ResultPlan {
     for (std::size_t i = 0; i < p.settled_msgs; ++i)
         if (msgs[i].role == Role::Assistant)
             for (const auto& tc : msgs[i].tool_calls) p.settled.insert(tc.id.value);
+    for (const auto& id : repeated_ids(msgs)) p.settled.erase(id);
     return p;
 }
 

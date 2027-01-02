@@ -154,6 +154,62 @@ Cmd compact_if_window_shrank(Model& m, int old_window) {
     return Cmd::send(Msg{CompactContext{}});
 }
 
+// Leave: stop the turn, save everything, exit with `code`.
+static Cmd quit_now(Model& m, int code) {
+    // Trip the active turn's cancel token FIRST. If a stream (or a tool)
+    // is in flight — exactly when the spinner/typewriter is animating —
+    // its worker is blocked in the HTTP poll/SSL_read. Nothing else
+    // signals it on Quit, so without this the loop exits but
+    // ~BackgroundQueue's join waits for that worker to notice
+    // cancellation the slow way (the next server byte or the idle
+    // timeout) — the 4–10 s "^C doesn't quit during an animation" hang.
+    // Esc/CancelStream already does this; Quit must too. The token is
+    // atomic and the worker's poll loop checks it every ~200 ms, so the
+    // join returns promptly.
+    if (auto* a = active_ctx(m.s.phase)) {
+        if (a->cancel) a->cancel->cancel();
+        // Then keep what the reply said so far: a save only writes finished
+        // text, so a reply still streaming would be missing from the chat.
+        if (!m.s.compacting) {
+            seal_thinking(m, m.now);
+            settle_interrupted(m);
+        }
+    }
+
+    Cmd save = m.d.current.messages.empty()
+                 ? Cmd::none() : save_current_whole(m);
+    // Always file the model the user is CURRENTLY on under the active
+    // provider before exit, so a relaunch (or a later switch back to
+    // this backend) restores exactly this model instead of the
+    // built-in default. Without this, a session where the user never
+    // opened the model picker nor switched provider recorded no
+    // per-provider recall at all — the "it forgets the model I was
+    // using" complaint. persist_settings is load-modify-save, so it
+    // preserves every other backend's recall + keys.
+    auto quit_save = persist_settings(m);
+    // The git review card answers Undo, as Esc would: quitting must not
+    // leave the files it held behind unanswered.
+    Cmd git_undo = Cmd::none();
+    if (auto& r = m.d.pending_git_review) {
+        git_undo = Cmd(RemoveGitFiles{std::move(r->paths)});
+        r.reset();
+    }
+    // ORDER, and it is load-bearing twice over.
+    //
+    // 1. The settings save is an EFFECT now, so it reaches the store
+    //    when the host runs the Cmd — after this reducer returns.
+    //    Draining the write-behind queue here would drain it BEFORE
+    //    the save was queued. So the drain moves to the host side:
+    //    main() calls settings_cache::flush() during teardown, after
+    //    the loop has run this Cmd.
+    // 2. Within the Cmd, the save must come BEFORE quit — the
+    //    interpreter stops dispatching the moment it sees a quit
+    //    (kernel.hpp `if (exit_) return`), so anything batched after
+    //    it is silently dropped.
+    return Cmd::batch(std::move(git_undo), std::move(quit_save), std::move(save),
+                      Cmd::quit(code));
+}
+
 Cmd meta_update(Model& m, msg::MetaMsg mm) {
     return std::visit(overload{
         [&](GoalJudged& e) -> Cmd { return goal_judged(m, std::move(e)); },
@@ -1067,51 +1123,9 @@ Cmd meta_update(Model& m, msg::MetaMsg mm) {
                     "^C again to quit and stop " + what + " \xc2\xb7 still running in the background",
                     std::chrono::seconds{4});
             }
-            // Trip the active turn's cancel token FIRST. If a stream (or a tool)
-            // is in flight — exactly when the spinner/typewriter is animating —
-            // its worker is blocked in the HTTP poll/SSL_read. Nothing else
-            // signals it on Quit, so without this the loop exits but
-            // ~BackgroundQueue's join waits for that worker to notice
-            // cancellation the slow way (the next server byte or the idle
-            // timeout) — the 4–10 s "^C doesn't quit during an animation" hang.
-            // Esc/CancelStream already does this; Quit must too. The token is
-            // atomic and the worker's poll loop checks it every ~200 ms, so the
-            // join returns promptly.
-            if (auto* a = active_ctx(m.s.phase); a && a->cancel) a->cancel->cancel();
-
-            Cmd save = m.d.current.messages.empty()
-                         ? Cmd::none() : save_current_whole(m);
-            // Always file the model the user is CURRENTLY on under the active
-            // provider before exit, so a relaunch (or a later switch back to
-            // this backend) restores exactly this model instead of the
-            // built-in default. Without this, a session where the user never
-            // opened the model picker nor switched provider recorded no
-            // per-provider recall at all — the "it forgets the model I was
-            // using" complaint. persist_settings is load-modify-save, so it
-            // preserves every other backend's recall + keys.
-            auto quit_save = persist_settings(m);
-            // The git review card answers Undo, as Esc would: quitting must not
-            // leave the files it held behind unanswered.
-            Cmd git_undo = Cmd::none();
-            if (auto& r = m.d.pending_git_review) {
-                git_undo = Cmd(RemoveGitFiles{std::move(r->paths)});
-                r.reset();
-            }
-            // ORDER, and it is load-bearing twice over.
-            //
-            // 1. The settings save is an EFFECT now, so it reaches the store
-            //    when the host runs the Cmd — after this reducer returns.
-            //    Draining the write-behind queue here would drain it BEFORE
-            //    the save was queued. So the drain moves to the host side:
-            //    main() calls settings_cache::flush() during teardown, after
-            //    the loop has run this Cmd.
-            // 2. Within the Cmd, the save must come BEFORE quit — the
-            //    interpreter stops dispatching the moment it sees a quit
-            //    (kernel.hpp `if (exit_) return`), so anything batched after
-            //    it is silently dropped.
-            return Cmd::batch(std::move(git_undo), std::move(quit_save), std::move(save),
-                              Cmd::quit());
+            return quit_now(m, 0);
         },
+        [&](Terminated t) -> Cmd { return quit_now(m, t.code); },
         [&](NoOp) -> Cmd { return Cmd::none(); },
         [&](RedrawScreen) -> Cmd {
             // Ctrl-L → viewport-only soft redraw.
@@ -1158,6 +1172,17 @@ Cmd meta_update(Model& m, msg::MetaMsg mm) {
             //     Either way it's a passive consequence of the
             //     resize event, not bound to a keystroke.
             return cmd::force_redraw();
+        },
+        [&](PromptReady) -> Cmd {
+            if (!m.ui.prompt_waits) return Cmd::none();
+            const auto quiet = m.now - m.ui.typed_at;
+            if (quiet >= kPromptPause) { m.ui.prompt_waits = false; return Cmd::none(); }
+            return Cmd::after(std::chrono::duration_cast<std::chrono::milliseconds>(kPromptPause - quiet)
+                                  + std::chrono::milliseconds{1},
+                              Msg{PromptReady{}});
+        },
+        [&](SettingsNotSaved& e) -> Cmd {
+            return set_status_toast(m, std::move(e.why), std::chrono::seconds{10});
         },
         [&](ClearStatus& e) -> Cmd {
             // No-op if the user (or another handler) wrote a newer

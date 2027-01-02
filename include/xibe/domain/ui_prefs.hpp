@@ -173,6 +173,13 @@ struct Prefs {
     bool operator==(const Prefs&) const = default;
 };
 
+// The compact layout, asked for or needed. The roomy composer and status bar
+// take 8 rows: in a terminal this short the reply being written scrolls off
+// while it still changes, and a row that has scrolled off can't be redrawn.
+[[nodiscard]] inline bool compact_layout(const Prefs& p, int term_rows) noexcept {
+    return p.compact_turns || (term_rows > 0 && term_rows <= 12);
+}
+
 // ── Labels ───────────────────────────────────────────────────────────────
 //
 // One spelling per value, used by the settings rows AND anything else that

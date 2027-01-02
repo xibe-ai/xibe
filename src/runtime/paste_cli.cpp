@@ -372,7 +372,7 @@ int config(Io io, const maya::unlocked& cap, std::span<const std::string> args) 
             if (!d->options.empty()) m += " (one of " + std::string{d->options} + ")";
             return fail(std::move(m));
         }
-        persistence::save_settings(io, cap, s);
+        if (auto e = persistence::save_settings(io, cap, s); !e.empty()) return fail(std::move(e));
         std::vector<Element> rows{line({ok("\xe2\x9c\x93"), code(std::string{d->id.substr(6)}), words("= " + reg::get(s.paste, *d))})};
         if (auto e = reg::env_override(*d, env); !e.empty())
             rows.push_back(indent(warn(e + " is set, so it still wins over this")));
@@ -387,7 +387,7 @@ int config(Io io, const maya::unlocked& cap, std::span<const std::string> args) 
             if (!d) return fail("there is no setting " + args[1] + " (see `xibe paste config`)");
             reg::reset(s.paste, *d);
         }
-        persistence::save_settings(io, cap, s);
+        if (auto e = persistence::save_settings(io, cap, s); !e.empty()) return fail(std::move(e));
         emit(line({ok("\xe2\x9c\x93"), words("reset"), code(args[1])}));
         return 0;
     }

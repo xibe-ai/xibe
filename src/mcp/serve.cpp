@@ -31,10 +31,17 @@
 #include <mcp/mcp.hpp>
 
 #include "xibe/rpc/peer.hpp"
+#include "xibe/util/sendable.hpp"   // json is Sendable
 
 #include <cstdio>
+#include <functional>
 #include <iostream>
+#include <map>
+#include <stop_token>
 #include <string>
+#include <vector>
+
+#include <maya/runtime.hpp>
 
 #if MAYA_OS_WINDOWS
 #  include <fcntl.h>
@@ -135,14 +142,14 @@ int serve_stdio(const maya::unlocked& cap) {
     // The handler routes through the very same DynamicDispatch the agent loop
     // uses, so behaviour is identical.
     //
-    // Lock order: calls are answered on the peer's reader thread, which holds
-    // nothing and hands its `unlocked` to on_call (rpc/peer.hpp). mcp-cpp's
-    // Server then invokes the tool closure synchronously inside
-    // server.handle(c), with a signature it fixes (no capability). So on_call
-    // parks a pointer to its capability in this frame-local slot for the
+    // Lock order: calls are answered on the one worker below, which holds
+    // nothing and has an `unlocked` of its own. mcp-cpp's Server invokes the
+    // tool closure inside server.handle(c), with a signature it fixes (no
+    // capability). So the
+    // worker parks a pointer to its capability in this frame-local slot for the
     // duration of handle(), and the closure reads it back: the capability
     // never outlives the call that proved it, and never leaves the thread.
-    struct CallScope { const maya::unlocked* cap = nullptr; };
+    struct CallScope { const maya::unlocked* cap = nullptr; std::stop_token stop; };
     auto scope = std::make_shared<CallScope>();
     std::size_t n = 0, withheld = 0;
     for (const auto& def : tools::native_registry()) {
@@ -153,8 +160,10 @@ int serve_stdio(const maya::unlocked& cap) {
                 if (!scope->cap)
                     return to_call_result(std::unexpected(tools::ToolError::unknown(
                         "tool called outside a request")));
+                tools::CallContext ctx;
+                ctx.cancel.push_back(scope->stop);
                 return to_call_result(
-                    tool::DynamicDispatch::execute(*scope->cap, name, args));
+                    tool::DynamicDispatch::execute(*scope->cap, name, args, ctx));
             });
         ++n;
     }
@@ -166,15 +175,67 @@ int serve_stdio(const maya::unlocked& cap) {
     else
         std::fprintf(stderr, "xibe: MCP server ready on stdio (%zu tools)\n", n);
 
-    // Calls are answered on the reader, one at a time, in arrival order.
-    rpc::Dispatch d;
-    d.on_call = [&server, scope](const maya::unlocked& c, const ::mcp::Call& call) {
-        scope->cap = std::addressof(c);
-        struct Clear { CallScope& s; ~Clear() { s.cap = nullptr; } } clear{*scope};
-        return std::optional<std::string>(server.handle(call));
+    // Calls are answered one at a time, in arrival order, on a worker of their
+    // own. The reader stays free, so a ping is answered and a cancel (or the
+    // client going away) reaches a tool while it runs.
+    struct Serving {
+        std::function<std::string(const maya::unlocked&, std::stop_token, const ::mcp::Call&)> answer;
+        std::function<void(const ::mcp::Notification&)> note;
+        rpc::Peer* peer = nullptr;   // set before the first frame is read
+        // The calls not answered yet, by id (as JSON text), with their stops.
+        maya::guarded<std::map<std::string, std::stop_source>> open;
     };
-    d.on_notification = [&server](const maya::unlocked&, const ::mcp::Notification& note) {
-        server.handle(note);
+    static Serving serving;   // one server per process; jobs are captureless
+    serving.answer = [&server, scope](const maya::unlocked& c, std::stop_token stop,
+                                      const ::mcp::Call& call) {
+        scope->cap  = std::addressof(c);
+        scope->stop = std::move(stop);
+        struct Clear { CallScope& s; ~Clear() { s.cap = nullptr; s.stop = {}; } } clear{*scope};
+        return server.handle(call);
+    };
+    serving.note = [&server](const ::mcp::Notification& n) { server.handle(n); };
+    maya::pool worker{/*max_workers=*/1};
+
+    rpc::Dispatch d;
+    d.on_call = [&worker](const maya::unlocked& c, const ::mcp::Call& call)
+        -> ::mcp::Maybe<std::string> {
+        if (call.method == ::mcp::to_server::Ping::name)
+            return jsonrpc::reply(call.id, Json::object());
+        serving.open.with(c, [](auto& open, std::string id) { open.try_emplace(std::move(id)); },
+                          ::mcp::to_json(call.id).dump());
+        worker.post([](const maya::unlocked& cap, std::stop_token, std::string id,
+                       std::string method, Json params) {
+            const auto stop = serving.open.with(cap, [](auto& open, std::string k) {
+                const auto it = open.find(k);
+                return it == open.end() ? std::stop_source{} : it->second;
+            }, id);
+            const ::mcp::Call call{::mcp::from_json<jsonrpc::Id>(Json::parse(id)),
+                                   std::move(method), std::move(params)};
+            // Cancelled while it waited: it never starts, and the spec wants no
+            // answer to a cancelled request.
+            if (!stop.stop_requested()) {
+                auto frame = serving.answer(cap, stop.get_token(), call);
+                if (!stop.stop_requested()) serving.peer->reply_frame(cap, std::move(frame));
+            }
+            serving.open.with(cap, [](auto& open, std::string k) { open.erase(k); }, std::move(id));
+        }, ::mcp::to_json(call.id).dump(), call.method, call.params);
+        return ::mcp::Nothing;
+    };
+    d.on_notification = [&worker](const maya::unlocked& c, const ::mcp::Notification& note) {
+        if (note.method == ::mcp::Cancelled::name) {
+            const auto id = note.params.find("requestId");
+            if (id == note.params.end()) return;
+            auto stop = serving.open.with(c, [](auto& open, std::string k) {
+                const auto it = open.find(k);
+                return it == open.end() ? std::stop_source{std::nostopstate} : it->second;
+            }, id->dump());
+            stop.request_stop();
+            return;
+        }
+        // In order with the calls: `initialized` comes before the first tool.
+        worker.post([](const maya::unlocked&, std::stop_token, std::string method, Json params) {
+            serving.note(::mcp::Notification{std::move(method), std::move(params)});
+        }, note.method, note.params);
     };
     std::cout.flush();
 #if MAYA_OS_WINDOWS
@@ -183,8 +244,17 @@ int serve_stdio(const maya::unlocked& cap) {
     _setmode(_fileno(stdout), _O_BINARY);
 #endif
     rpc::Peer peer(rpc::fd_channel(0, 1), std::move(d), "mcp-serve");
+    serving.peer = &peer;
     peer.start();
     peer.wait_closed(cap);   // run until stdin closes
+    // Nobody is left to answer: stop what runs, drop what waits.
+    for (auto& stop : serving.open.with(cap, [](auto& open) {
+             std::vector<std::stop_source> all;
+             for (auto& [_, s] : open) all.push_back(s);
+             return all;
+         }))
+        stop.request_stop();
+    (void)worker.shutdown(cap);
     peer.stop(cap);
     return 0;
 }

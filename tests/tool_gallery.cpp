@@ -1239,7 +1239,7 @@ int main(int argc, char** argv) {
     if (!theme_name) theme_name = "Srcery";
     // SHAPE=<name> picks a maya::look shape (frames, rails, prompt); unset
     // is classic, so every existing fixture is unchanged.
-    if (const char* sh = std::getenv("SHAPE")) maya::look::set_shape(sh);
+    if (const char* sh = std::getenv("SHAPE")) maya::look::set_shape(sh, std::getenv("DENSE") != nullptr);
     // ACTIVITY=<name> picks the thinking animation. Unset pins the tape:
     // the default is random, and fixtures must not depend on a pick.
     maya::look::set_thinking(std::getenv("ACTIVITY") ? std::getenv("ACTIVITY") : "tape");

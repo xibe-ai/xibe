@@ -49,6 +49,8 @@ Approval does **not** remember "the server named `db` is OK". It stores a **cont
 
 This path follows `$XIBE_HOME` when you set it, like every per-user store.
 
+For a project server the fingerprint also covers the project's folder. `./scripts/mcp.sh` is the same command in every repo and a different program in each, so a fork or a second clone asks again.
+
 This design has two effects:
 
 1. **A cloned repo can't approve itself.** Approvals live in your `~/.xibe`, which a repo can't write to. A repo can ship an `mcp.json`, but not the approval.

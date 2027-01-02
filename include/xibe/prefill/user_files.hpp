@@ -163,8 +163,9 @@ inline constexpr const char* kProjectClaudeMd[] = {"CLAUDE.md", ".claude/CLAUDE.
 // project guidance visually distinct from personal CLAUDE.md notes lets the
 // model tell them apart and apply precedence correctly.
 //
-// `read_file` is the file-reader used for EVERY tier (global, root, nested);
-// see agents_md_reader above. Tests use the uncached default.
+// `read_file` reads the project's files (root, nested) and, unless
+// `read_global` is given, the user's global one too; see agents_md_reader
+// above. Tests use the uncached default.
 
 // The AGENTS.md tiers' contents, unwrapped; compose() adds the tags.
 // `package` is read only when root or global has content, because the
@@ -173,9 +174,11 @@ inline constexpr const char* kProjectClaudeMd[] = {"CLAUDE.md", ".claude/CLAUDE.
     const std::filesystem::path&   workspace_root,
     const std::filesystem::path&   search_from = {},
     const std::filesystem::path&   global_path = {},
-    agents_md_reader               read_file   = &read_capped_default) {
+    agents_md_reader               read_file   = &read_capped_default,
+    agents_md_reader               read_global = nullptr) {
     AgentsMd out;
-    out.global = global_path.empty() ? std::string{} : read_file(global_path);
+    if (!read_global) read_global = read_file;
+    out.global = global_path.empty() ? std::string{} : read_global(global_path);
     out.root   = read_file(workspace_root / "AGENTS.md");
     if (out.root.empty() && out.global.empty()) return out;
 

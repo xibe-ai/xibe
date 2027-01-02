@@ -35,7 +35,7 @@ inline constexpr std::string_view kSpanish = R"JSON({
   "appearance.color":        { "text": "Color" },
   "appearance.layout":       { "text": "Diseño" },
   "appearance.prose_width":  { "text": "Ancho del texto" },
-  "appearance.compact":      { "text": "Turnos compactos" },
+  "appearance.compact":      { "text": "Diseño compacto" },
   "appearance.thread_preview": { "text": "Vista previa del hilo" },
   "appearance.foreign_sessions": { "text": "Sesiones de Codex y Claude" },
   "appearance.motion":       { "text": "Movimiento" },
@@ -44,7 +44,7 @@ inline constexpr std::string_view kSpanish = R"JSON({
 
   "appearance.help.scheme":      { "text": "native conserva los colores de tu terminal · Enter para explorar" },
   "appearance.help.prose_width": { "text": "ajustar el texto a N columnas · 0 = todo el ancho" },
-  "appearance.help.compact":     { "text": "quitar la línea en blanco entre turnos" },
+  "appearance.help.compact":     { "text": "el mismo chat en menos líneas" },
   "appearance.help.thread_preview": { "text": "mostrar el hilo resaltado en ^J" },
   "appearance.help.foreign_sessions": { "text": "listarlas en ^J para seguir aquí" },
   "appearance.help.syntax":      { "text": "colorear los bloques de código por lenguaje" },

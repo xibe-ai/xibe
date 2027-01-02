@@ -79,6 +79,25 @@ TEST_CASE("epilogue: a dialect where a plain close is normal still ends cleanly"
     CHECK(finished_in(r.got));
 }
 
+TEST_CASE("epilogue: an end with no marker from an unknown server says so") {
+    std::vector<Msg> got;
+    bool term = false;
+    const P::EventSink sink = [&](Msg m) { got.push_back(std::move(m)); };
+    (void)P::finish_stream({
+        .terminated  = term,
+        .sink        = sink,
+        .result_ok   = true,
+        .http_status = 200,
+        .http_error_message      = [] { return std::string{}; },
+        .transport_error_message = [] { return std::string{}; },
+        .unmarked_end            = true,
+    });
+    REQUIRE(got.size() == 1);
+    const auto* f = std::get_if<StreamFinished>(&std::get<msg::StreamMsg>(got[0]));
+    REQUIRE(f != nullptr);
+    CHECK(f->unmarked);
+}
+
 TEST_CASE("epilogue: x-should-retry: false makes an HTTP error final") {
     CHECK(P::parse_should_retry({{"X-Should-Retry", " FALSE\r"}}) == false);
     CHECK(P::parse_should_retry({{"x-should-retry", "true"}}) == true);

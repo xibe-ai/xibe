@@ -227,7 +227,15 @@ struct Host : maya::terminal_host<P> {
     // This is the one effect that goes through Deps rather than straight to
     // persistence, and it is worth the asymmetry: the alternative is a
     // second write-behind implementation living in the host.
-    void handle(SaveSettings e) { deps(io_).save_settings(e.settings); }
+    //
+    // The write itself is later, on the worker, so a problem is told at the
+    // next change after it was met (at the first, when the load met it).
+    std::optional<Msg> handle(SaveSettings e) {
+        deps(io_).save_settings(e.settings);
+        auto why = persistence::settings_problem();
+        if (why.empty()) return std::nullopt;
+        return Msg{msg::MetaMsg{SettingsNotSaved{std::move(why)}}};
+    }
 
     void handle(WriteFile e) {
         // Diff-review keep / undo: rewrite the file with only the kept

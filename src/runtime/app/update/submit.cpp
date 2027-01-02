@@ -139,19 +139,14 @@ bool deliver_steers(Model& m) {
     std::size_t sent = 0;
     for (auto& item : q) {
         if (!item.steer) { keep.push_back(std::move(item)); continue; }
+        // Those before it are already out, so it sits right after the kept.
+        queue_item_gone(m.ui.composer, static_cast<int>(keep.size()), item);
         Message user = user_message_from(m, std::move(item));
         user.steered = true;
         m.d.current.messages.push_back(std::move(user));
         ++sent;
     }
     q = std::move(keep);
-    // A peek indexes the queue that just shrank. The edit in the box is the
-    // user's to keep, so drop only the index: Enter queues it as new.
-    if (m.ui.composer.queue_peek_index()) {
-        m.ui.composer.browsing = ComposerState::Live{};
-        m.ui.composer.draft_save.reset();
-        m.ui.composer.draft_save_attachments.clear();
-    }
     AGT_LOG(Ui, Info, "composer.steer", "delivered={} still_queued={}", sent, q.size());
     return true;
 }
@@ -256,6 +251,15 @@ void clear_composer(Model& m) {
     m.ui.composer.cursor = 0;
     m.ui.composer.attachments.clear();
     m.ui.composer.slash = {};
+    // Typed over a queued message: that one stays as it was.
+    if (const auto peek = m.ui.composer.queue_peek_index()) {
+        const auto& q = m.ui.composer.queued;
+        if (*peek < static_cast<int>(q.size())) {
+            m.ui.composer.text        = q[static_cast<std::size_t>(*peek)].text;
+            m.ui.composer.attachments = q[static_cast<std::size_t>(*peek)].attachments;
+        }
+        leave_queue_peek(m.ui.composer);
+    }
 }
 
 // Run a built-in `/action`. nullopt: not handled here (keeps the text).
@@ -301,6 +305,108 @@ void clear_composer(Model& m) {
 
 }  // namespace
 
+namespace {
+// Back to the live draft a peek or a history walk set aside.
+void restore_draft(ComposerState& c) {
+    c.text        = std::exchange(c.draft_save, {}).value_or(std::string{});
+    c.attachments = std::exchange(c.draft_save_attachments, {});
+    c.cursor      = static_cast<int>(c.text.size());
+    c.browsing    = ComposerState::Live{};
+    c.undo_stack.clear();   // those steps belong to the other text
+    c.redo_stack.clear();
+    c.undo_coalescing = false;
+}
+}  // namespace
+
+void leave_queue_peek(ComposerState& c) {
+    const auto peek = c.queue_peek_index();
+    if (!peek) return;
+    if (const auto i = static_cast<std::size_t>(*peek); i < c.queued.size()) {
+        if (c.text.empty() && c.attachments.empty()) {
+            c.queued.erase(c.queued.begin() + *peek);
+        } else {
+            c.queued[i].text        = std::move(c.text);
+            c.queued[i].attachments = std::move(c.attachments);
+        }
+    }
+    restore_draft(c);
+}
+
+void queue_item_gone(ComposerState& c, int index, const ComposerState::QueuedMessage& was) {
+    const auto peek = c.queue_peek_index();
+    if (!peek || *peek < index) return;
+    if (*peek > index) { c.browsing = ComposerState::QueuePeek{*peek - 1}; return; }
+    // The open one. Only being looked at: the draft comes back. Half edited:
+    // the edit is the user's to keep, so it becomes the draft, and the draft
+    // it set aside is one undo away.
+    if (c.text == was.text && c.attachments.size() == was.attachments.size()) {
+        restore_draft(c);
+        return;
+    }
+    c.browsing = ComposerState::Live{};
+    if (c.draft_save && !c.draft_save->empty())
+        c.undo_stack.push_back({*c.draft_save, static_cast<int>(c.draft_save->size()),
+                                std::move(c.draft_save_attachments)});
+    c.draft_save.reset();
+    c.draft_save_attachments.clear();
+}
+
+Cmd submit_aside(Model& m, ComposerState::QueuedMessage msg,
+                 std::optional<ComposerState::QueuedMessage>* refused) {
+    auto& c = m.ui.composer;
+    auto text            = std::exchange(c.text, std::move(msg.text));
+    auto attachments     = std::exchange(c.attachments, std::move(msg.attachments));
+    const int cursor     = std::exchange(c.cursor, static_cast<int>(c.text.size()));
+    auto undo            = std::exchange(c.undo_stack, {});
+    auto redo            = std::exchange(c.redo_stack, {});
+    auto browsing        = std::exchange(c.browsing, ComposerState::Live{});
+    auto draft_save      = std::exchange(c.draft_save, std::nullopt);
+    auto draft_save_atts = std::exchange(c.draft_save_attachments, {});
+    const bool coalesce  = c.undo_coalescing;
+    Cmd sent = submit_message(m);
+    // Sent or queued, the box is empty. Anything left in it was refused.
+    if (refused && !(c.text.empty() && c.attachments.empty())) {
+        refused->emplace();
+        (*refused)->text        = std::move(c.text);
+        (*refused)->attachments = std::move(c.attachments);
+        (*refused)->steer       = msg.steer;
+    }
+    c.text                   = std::move(text);
+    c.attachments            = std::move(attachments);
+    c.cursor                 = cursor;
+    c.undo_stack             = std::move(undo);
+    c.redo_stack             = std::move(redo);
+    c.browsing               = std::move(browsing);
+    c.draft_save             = std::move(draft_save);
+    c.draft_save_attachments = std::move(draft_save_atts);
+    c.undo_coalescing        = coalesce;
+    return sent;
+}
+
+Cmd submit_next_queued(Model& m) {
+    auto& c = m.ui.composer;
+    if (c.queued.empty()) return Cmd::none();
+    auto head = std::move(c.queued.front());
+    c.queued.erase(c.queued.begin());
+    queue_item_gone(c, 0, head);
+    std::optional<ComposerState::QueuedMessage> refused;
+    Cmd sent = submit_aside(m, std::move(head), &refused);
+    if (refused) {
+        c.queued.insert(c.queued.begin(), std::move(*refused));
+        if (const auto peek = c.queue_peek_index())
+            c.browsing = ComposerState::QueuePeek{*peek + 1};
+    }
+    return sent;
+}
+
+Cmd recall_queue(Model& m) {
+    // An armed loop owns the box, and a subagent's view has a box of its own.
+    // The queue waits there: Alt+Enter sends it.
+    if (m.ui.composer.queued.empty() || m.ui.composer.looping() || m.ui.agent_view)
+        return Cmd::none();
+    return composer_update(m, ComposerRecallQueued{});
+}
+
 Cmd submit_message(Model& m) {
     // The transcript is about to be replaced (thread load) or cut (checkpoint
     // rewind). A turn sent now would go to the thread being left or land
@@ -327,6 +433,12 @@ Cmd submit_message(Model& m) {
     // chips ARE the message (a single dropped @file or paste, with no
     // surrounding prose). The expand pass below pulls each chip's body
     // into the wire text.
+    // A queued message emptied in the box: Enter takes it out of the queue.
+    if (m.ui.composer.text.empty() && m.ui.composer.attachments.empty()
+        && m.ui.composer.queue_peek_index()) {
+        leave_queue_peek(m.ui.composer);
+        return Cmd::none();
+    }
     if (m.ui.composer.text.empty() && m.ui.composer.attachments.empty())
         return Cmd::none();
 
@@ -490,30 +602,27 @@ Cmd submit_message(Model& m) {
         mm.ui.composer.redo_stack.clear();
         mm.ui.composer.browsing = ComposerState::Live{};
         mm.ui.composer.draft_save.reset();
+        mm.ui.composer.draft_save_attachments.clear();
         return out;
     };
 
-    // Peeked-item submission: the user pressed Alt+↑ to load a queued
-    // item, possibly edited it, and submitted. We remove the ORIGINAL
-    // slot from the queue now; the drain-into-queued path below (when
-    // the agent is still busy) will push the edited bytes back onto
-    // the tail. If the agent is idle (rare — user would have to peek
-    // while the agent was busy, then have it finish before they hit
-    // Enter), the edited bytes go straight to the wire and the queue
-    // just shrinks by one.
+    // Enter on a queued message opened with Alt+↑. While a turn runs it goes
+    // back in its place; with nothing running there is no queue to wait in,
+    // so it is sent. Either way the draft it set aside comes back.
     if (const auto peek = m.ui.composer.queue_peek_index();
         peek && *peek < static_cast<int>(m.ui.composer.queued.size())) {
-        m.ui.composer.queued.erase(
-            m.ui.composer.queued.begin() + *peek);
-        // draft_save (if any) is the live draft the user was typing
-        // before they pressed Alt+↑. They've explicitly committed the
-        // peeked item by submitting it, so the saved draft is now
-        // homeless — drop it. (drain_composer clears the field too,
-        // but only after we've decided to drain; doing it here keeps
-        // the bail-out paths above tidy.)
-        m.ui.composer.draft_save.reset();
-        m.ui.composer.draft_save_attachments.clear();
-        m.ui.composer.browsing = ComposerState::Live{};
+        auto& c = m.ui.composer;
+        if (m.s.active() || m.s.oauth_refresh_in_flight) {
+            leave_queue_peek(c);
+            return Cmd::none();
+        }
+        ComposerState::QueuedMessage msg{c.text, c.attachments};
+        leave_queue_peek(c);
+        c.queued.erase(c.queued.begin() + *peek);
+        std::optional<ComposerState::QueuedMessage> refused;
+        Cmd sent = submit_aside(m, std::move(msg), &refused);
+        if (refused) c.queued.insert(c.queued.begin() + *peek, std::move(*refused));
+        return sent;
     }
 
     // Belt-and-suspenders: queue if any non-Idle phase is in flight.
@@ -670,6 +779,7 @@ Cmd submit_message(Model& m) {
         if (m.s.smart_effort_bias < clamp) ++m.s.smart_effort_bias;
     }
 
+    const bool replaces_welcome = m.d.current.messages.empty();
     m.d.current.messages.push_back(std::move(user));
 
     // Force the prior turn's reveal to settle BEFORE the freeze snapshot.
@@ -775,7 +885,12 @@ Cmd submit_message(Model& m) {
         launch = cmd::launch_stream(m);
         perf_stamp("post_launch_stream");
     }
-    // No commit_scrollback_overflow here. Submit is not a wholesale
+    std::vector<Cmd> parts;
+    // The first prompt replaces the welcome screen. On a terminal too short
+    // for that screen its top had scrolled off, and the prompt, drawn in those
+    // rows, was never printed.
+    if (replaces_welcome) parts.push_back(cmd::commit_overflow());
+    // No commit_overflow on a later submit. That is not a wholesale
     // model swap — it appends to the existing transcript, so maya's
     // normal row diff handles the composer-shrink + new-turn-rows
     // transition correctly. agent_session.cpp fires commit_scrollback
@@ -786,8 +901,10 @@ Cmd submit_message(Model& m) {
     // has actually overflowed, the bookkeeping turns valid scrollback
     // mirror rows into "forget these" and the next diff re-emits
     // them, surfacing as duplicate cards in scrollback.
-    std::vector<Cmd> parts;
     if (!trim.is_none()) parts.push_back(std::move(trim));
+    // The prompt is on disk before the answer starts. It was first saved when
+    // the turn ended, so closing the terminal window mid-answer lost it.
+    parts.push_back(save_current(m));
     // Worktree snapshot rides the same batch as the stream launch: it
     // runs concurrently with the request's TTFB window, so by the time
     // the model asks for its first file edit the checkpoint is pinned.
@@ -914,7 +1031,7 @@ std::string model_for_provider(const store::Settings& s,
     return {};
 }
 
-void reset_composer_draft(ComposerState& c) {
+void clear_draft(ComposerState& c) {
     c.text.clear();
     c.cursor = 0;
     c.attachments.clear();
@@ -923,6 +1040,10 @@ void reset_composer_draft(ComposerState& c) {
     c.browsing = ComposerState::Live{};
     c.draft_save.reset();
     c.draft_save_attachments.clear();
+}
+
+void reset_composer_draft(ComposerState& c) {
+    clear_draft(c);
     c.queued.clear();
 }
 

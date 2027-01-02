@@ -1307,12 +1307,7 @@ namespace {
 // has settled. A no-op when a turn is running or nothing is queued.
 Cmd drain_queued_after_refresh(Model& m) {
     if (!m.s.is_idle() || m.ui.composer.queued.empty()) return Cmd::none();
-    auto& head = m.ui.composer.queued.front();
-    m.ui.composer.text        = std::move(head.text);
-    m.ui.composer.attachments = std::move(head.attachments);
-    m.ui.composer.cursor      = static_cast<int>(m.ui.composer.text.size());
-    m.ui.composer.queued.erase(m.ui.composer.queued.begin());
-    return submit_message(m);
+    return submit_next_queued(m);
 }
 } // namespace
 

@@ -68,7 +68,8 @@ inline void finish_turn_once(
         std::optional<std::chrono::seconds> retry_after = std::nullopt,
         const std::function<void()>& before_finish = {},
         int http_status = 0,
-        bool non_replayable = false) {
+        bool non_replayable = false,
+        bool unmarked = false) {
     if (terminated) return;
     terminated = true;
     if (err) {
@@ -78,7 +79,7 @@ inline void finish_turn_once(
         sink(std::move(e));
     } else {
         if (before_finish) before_finish();
-        sink(StreamFinished{stop});
+        sink(StreamFinished{.stop_reason = stop, .unmarked = unmarked});
     }
 }
 
@@ -214,6 +215,8 @@ struct StreamOutcome {
     // transit: report that, so the turn is retried instead of silently
     // ending half way. Off for dialects where a plain close is normal.
     bool                                         expects_terminal_event = false;
+    // No marker came and this server may never send one (StreamFinished).
+    bool                                         unmarked_end = false;
 };
 
 // The WHOLE post-loop of a streaming transport, unified. Classify the loop
@@ -334,7 +337,7 @@ inline StreamResult finish_stream(StreamOutcome o) {
                 return tr;
             }
             finish_turn_once(terminated, sink, o.stop, std::nullopt,
-                             std::nullopt, o.before_finish);
+                             std::nullopt, o.before_finish, 0, false, o.unmarked_end);
             return tr;
     }
     return tr;

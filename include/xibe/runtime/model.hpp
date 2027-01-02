@@ -786,6 +786,12 @@ struct Model {
             LogStamp stamp;
         };
         std::optional<PeekFull> peek_full;
+        // A question that opens while you type must not take the sentence's
+        // next y, n or a for its answer. It waits for a short pause first,
+        // and the keys go on into the composer (publish_derived, on_key).
+        std::chrono::steady_clock::time_point typed_at{};   // last composer edit by key
+        std::string prompt_shown;                           // which question is up
+        bool        prompt_waits = false;
         // Enter landed on a row whose peek load was still in flight: the
         // thread to open when that load lands, instead of starting a second
         // read of the same file (two 16 MB reads racing for one switch).
@@ -839,7 +845,7 @@ struct Model {
             bool                     live = false;
             std::uint64_t            rev = 0;
             std::vector<std::string> queued;
-            std::string              main_draft;
+            ComposerState::Snapshot  main_draft;
             // Where its window is scrolled to; the window writes back what
             // it measured at paint, so it is mutable like the pickers' scroll.
             mutable maya::AgentWindowScroll scroll;

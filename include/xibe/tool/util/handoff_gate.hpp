@@ -47,6 +47,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -234,7 +235,9 @@ struct TrustedSnapshot {
 
 // Snapshot before a shell-ish call. Returns {} when the policy is Allow or the
 // sandbox is off -- there is nothing to report, so there is no reason to stat.
-[[nodiscard]] TrustedSnapshot snapshot_trusted(std::string_view root);
+// `stop` ends the walk early; what it returns then is partial.
+[[nodiscard]] TrustedSnapshot snapshot_trusted(std::string_view root,
+                                               const std::stop_token& stop = {});
 
 // Did the most recent snapshot hit its entry cap? Read by the Sandbox pane.
 [[nodiscard]] bool last_snapshot_truncated() noexcept;

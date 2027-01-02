@@ -53,4 +53,10 @@ call_wrapper_leak(std::string_view tool_name, const nlohmann::json& args);
 // text is a leaked wrapper; empty otherwise.
 [[nodiscard]] std::string raw_call_wrapper_hint(std::string_view raw);
 
+// Does an answer end in a tool call written out as TEXT ("<tool call>",
+// `<function=shell>…</function>`, `[TOOL_CALLS][…]`)? Nothing ran, whatever the
+// sentence before it promises (#164). Inside a code fence or backticks it is
+// being quoted, not made.
+[[nodiscard]] bool ends_in_written_call(std::string_view answer);
+
 } // namespace xibe::tools::util

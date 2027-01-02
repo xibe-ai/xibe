@@ -14,6 +14,7 @@
 
 #include <cstdlib>
 
+#include "xibe/auth/keys.hpp"
 #include "xibe/provider/registry.hpp"
 #include "xibe/provider/selection.hpp"
 #include "xibe/provider/chatgpt/codex_oauth.hpp"
@@ -165,7 +166,12 @@ bool add_key(Io io, const maya::unlocked& cap, std::string_view provider_id,
             auth::accounts::snapshot_active(io, cap, id, prior);
     }
     s.provider_keys[id] = std::string{key};
-    persistence::save_settings(io, cap, s);
+    // A settings.json that can't be saved doesn't stop the key, which has its
+    // own file. Read it back rather than guess which of the two failed.
+    if (!persistence::save_settings(io, cap, s).empty()) {
+        const auto stored = auth::keys::load();
+        if (const auto it = stored.find(id); it == stored.end() || it->second != key) return false;
+    }
     if (auto lbl = auth::accounts::derive_current_label(io, id); !lbl.empty())
         auth::accounts::snapshot_active(io, cap, id, lbl);
     return true;

@@ -1191,7 +1191,8 @@ void submodule_git_dirs(const fs::path& git_dir, std::vector<std::string>& out, 
 
 namespace {
 
-void snapshot_trusted_impl(std::string_view root, TrustedSnapshot& snap) {
+void snapshot_trusted_impl(std::string_view root, TrustedSnapshot& snap,
+                           const std::stop_token& stop) {
     if (root.empty()) return;
     snap.root = std::string{root};
     ListingWalk walk;
@@ -1335,6 +1336,7 @@ void snapshot_trusted_impl(std::string_view root, TrustedSnapshot& snap) {
         for (const auto& t : targets) {
             std::vector<fs::path> st{t};
             while (!st.empty()) {
+                if (stop.stop_requested()) return;
                 const fs::path d = std::move(st.back());
                 st.pop_back();
                 const auto lp = list_dir(walk, d);
@@ -1364,6 +1366,7 @@ void snapshot_trusted_impl(std::string_view root, TrustedSnapshot& snap) {
     // per directory.
     std::vector<std::pair<fs::path, int>> stack{{base, 0}};
     while (!stack.empty()) {
+        if (stop.stop_requested()) return;
         auto [dir, depth] = std::move(stack.back());
         stack.pop_back();
         const auto lp = list_dir(walk, dir);
@@ -1473,10 +1476,10 @@ void snapshot_trusted_impl(std::string_view root, TrustedSnapshot& snap) {
 
 }  // namespace
 
-TrustedSnapshot snapshot_trusted(std::string_view root) {
+TrustedSnapshot snapshot_trusted(std::string_view root, const std::stop_token& stop) {
     TrustedSnapshot snap;
     try {
-        snapshot_trusted_impl(root, snap);
+        snapshot_trusted_impl(root, snap, stop);
     } catch (const std::exception& e) {
         // Unreachable once every conversion in the walk goes through
         // path_utf8 — kept because this runs on every shell call, and an

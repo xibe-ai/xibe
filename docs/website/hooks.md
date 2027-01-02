@@ -199,7 +199,7 @@ Still supported:
 
 ## Approving a hooks file
 
-A hooks file does nothing until you approve it. Approval stores the file's SHA-256 in `~/.xibe/hooks_approved.json`. Change one byte and it needs approval again.
+A hooks file does nothing until you approve it. Approval stores the file's SHA-256 in `~/.xibe/hooks_approved.json`. Change one byte and it needs approval again. A project's approval is for that project's folder: a fork or another clone with the same hooks file asks again, because the scripts it runs can differ.
 
 ```bash
 xibe hooks           # or: xibe hooks list — show hooks and approval state

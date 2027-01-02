@@ -6,6 +6,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <mutex>
 #include <sstream>
 #include <stop_token>
@@ -247,7 +248,10 @@ void register_model(CatalogBatch& out,
 // oddly typed one is skipped. nlohmann threw on those (a numeric option
 // "type" or provider "api") and the catch discarded the WHOLE document, so
 // one malformed upstream entry silently cost every model.
-int parse_document(std::string_view body, CatalogBatch& batch) {
+//
+// 0 once `stop` is requested: quitting waits for this, and a few thousand
+// models take a while on a busy machine.
+int parse_document(std::string_view body, CatalogBatch& batch, const std::stop_token& stop) {
     simdjson::dom::parser parser;
     const simdjson::padded_string padded{body};
     simdjson::dom::object root;
@@ -267,6 +271,7 @@ int parse_document(std::string_view body, CatalogBatch& batch) {
         if (std::string_view s; !provider.value["api"].get_string().get(s)) api = s;
         const std::string pid{provider.key};
         for (const auto model : models) {
+            if (stop.stop_requested()) return 0;
             register_model(batch, pid, env0, api, std::string{model.key}, model.value);
             ++n;
         }
@@ -274,9 +279,9 @@ int parse_document(std::string_view body, CatalogBatch& batch) {
     return n;
 }
 
-int load_document(std::string_view body) {
+int load_document(std::string_view body, const std::stop_token& stop) {
     CatalogBatch batch;
-    const int n = parse_document(body, batch);
+    const int n = parse_document(body, batch, stop);
     if (n > 0) batch.commit();
     return n;
 }
@@ -291,19 +296,19 @@ bool cache_fresh() {
 
 } // namespace
 
-int parse_into(std::string_view body, CatalogBatch& out) {
-    return parse_document(body, out);
+int parse_into(std::string_view body, CatalogBatch& out, const std::stop_token& stop) {
+    return parse_document(body, out, stop);
 }
 
-void load_cached() {
+void load_cached(const std::stop_token& stop) {
     std::ifstream ifs(cache_path(), std::ios::binary);
     if (!ifs) return;
     std::ostringstream ss;
     ss << ifs.rdbuf();
-    load_document(ss.str());
+    load_document(ss.str(), stop);
 }
 
-int refresh() {
+int refresh(const std::stop_token& stop) {
     // A fresh cache is already loaded (start_background_refresh loads it
     // first); parsing the same 5 MB twice was pure waste.
     if (cache_fresh()) return 0;
@@ -320,10 +325,12 @@ int refresh() {
     http::Timeouts tos;
     tos.connect = std::chrono::milliseconds(8'000);
     tos.total   = std::chrono::milliseconds(60'000);
-    auto resp = http::default_client(::xibe::IoAccess::grant()).send(req, tos);
+    auto cancel = std::make_shared<http::CancelToken>();
+    const std::stop_callback cancel_on_stop(stop, [cancel] { cancel->cancel(); });
+    auto resp = http::default_client(::xibe::IoAccess::grant()).send(req, tos, cancel);
     if (!resp || resp->status != 200 || resp->body.empty())
         return 0;   // network down / moved: the cached load already stands
-    const int n = load_document(resp->body);
+    const int n = load_document(resp->body, stop);
     if (n > 0) {
         // A cache: atomic so a reader never sees half of it, no fsync.
         (void)persistence::write_atomic(::xibe::IoAccess::grant(), cache_path(), resp->body,
@@ -373,12 +380,12 @@ void start_background_refresh(bool no_net) {
         // channel — the token — instead of a second stop flag to notify.
         if (maya::delay_for(cap, st, kStartDelay)) return;
         try {
-            load_cached();
+            load_cached(st);
             // Re-check: the cache load is the cheap half, and shutdown may
             // have been requested while it ran. No point starting a dial we
             // are about to abandon.
             if (!no_net && !st.stop_requested()) {
-                try { (void)refresh(); } catch (...) {}
+                try { (void)refresh(st); } catch (...) {}
             }
         } catch (const std::exception& e) {
             util::dbglog("modelsdev.refresh", e.what());

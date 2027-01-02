@@ -13,6 +13,7 @@
 //
 //   Built + installed by build_mcp_tool_defs() (mcp_tools_bridge.cpp).
 
+#include "xibe/tool/util/call_leak.hpp"
 #include "xibe/util/user_root.hpp"
 #include "xibe/tool/mcp_tools_backends.hpp"
 #include "xibe/tool/bg_jobs.hpp"   // background-job notices in the run loop
@@ -3165,6 +3166,7 @@ public:
         // into the turn cap and never emitting a report (the loop below then
         // salvages a stale early narration line instead of a real answer).
         bool wrapup_nudged = false;
+        int  written_calls = 0;      // answers sent back for a call in their text
         // The finish gate for unseen background jobs has fired (once a run).
         bool jobs_gated = false;
         // The finish gate for a claimed run no command backs has fired.
@@ -4112,6 +4114,21 @@ public:
                         thread.messages.push_back(std::move(note));
                         continue;
                     }
+                }
+                // It wrote its next call into the answer as text (#164), so
+                // nothing ran. Twice at most: a model that can't do better
+                // isn't asked forever.
+                if (written_calls < 2 && !wrapup_nudged && turns < max_turns
+                    && !ctx.cancelled() && !run_reg.cancelled()
+                    && tools::util::ends_in_written_call(asst.text)) {
+                    ++written_calls;
+                    Message note;
+                    note.role = Role::User;
+                    note.text = "[xibe] Your answer ends in a tool call written as text, so "
+                                "nothing ran. Make the call through the tool interface, or "
+                                "finish the answer without it.";
+                    thread.messages.push_back(std::move(note));
+                    continue;
                 }
                 // It presents a program's output, or "all tests pass", and
                 // no command ran in this run (#165: "output from a temporary

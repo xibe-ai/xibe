@@ -159,7 +159,8 @@ private:
     ::acp::InitializeResult     on_initialize(const Cap&, const ::acp::InitializeParams&);
     ::acp::NewSessionResult     on_new_session(const Cap&, const ::acp::NewSessionParams&);
     ::acp::ListSessionsResult   on_list_sessions(const Cap&, const ::acp::ListSessionsParams&);
-    ::acp::LoadSessionResult    on_load_session(const Cap&, const ::acp::LoadSessionParams&);
+    ::acp::LoadSessionResult    on_load_session(const Cap&, const ::acp::LoadSessionParams&,
+                                                bool replay = true);
     ::acp::ResumeSessionResult  on_resume_session(const Cap&, const ::acp::ResumeSessionParams&);
     ::acp::NewSessionResult     on_fork_session(const Cap&, const ::acp::ForkSessionParams&);
     void                        on_close_session(const Cap&, const ::acp::CloseSessionParams&);

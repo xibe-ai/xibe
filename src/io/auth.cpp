@@ -1148,7 +1148,11 @@ int cmd_login(Io io, const maya::unlocked& cap) {
             // the same class of surprise in a quieter form.
             auto s = persistence::load_settings(io);
             s.provider = std::string{detected};
-            persistence::save_settings(io, cap, s);
+            if (const auto e = persistence::save_settings(io, cap, s); !e.empty()) {
+                std::cerr << "Saved the " << label << " key, but it is not your active provider: "
+                          << e << "\n";
+                return 1;
+            }
             // "an OpenRouter key", "a Groq key" — the labels are a fixed set,
             // so a vowel check is the whole of the grammar needed here.
             const bool vowel = !label.empty()

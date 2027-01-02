@@ -131,7 +131,8 @@ a::InitializeParams make_init() {
 
 // Get (or lazily spawn) the live agent for `agent_id`. Returns nullptr and
 // fills `err` on any launch failure.
-std::shared_ptr<LiveAgent> acquire(const maya::unlocked& cap, const std::string& agent_id, std::string& err) {
+std::shared_ptr<LiveAgent> acquire(const maya::unlocked& cap, const std::string& agent_id, std::string& err,
+                                   std::stop_token stop = {}) {
     if (auto hit = cached(agent_id)) return hit;
 
     auto spec = resolve_acp_agent(agent_id);
@@ -176,7 +177,7 @@ std::shared_ptr<LiveAgent> acquire(const maya::unlocked& cap, const std::string&
 
     std::string spawn_err;
     live->agent = spawn_acp_agent(cap, spec->argv(), make_init(),
-                                  live->backend->make_dispatch(), spawn_err);
+                                  live->backend->make_dispatch(), spawn_err, std::move(stop));
     if (!live->agent.ok()) {
         err = "failed to launch ACP agent '" + agent_id + "': " + spawn_err;
         return nullptr;
@@ -218,7 +219,7 @@ StreamResult stream_external_acp(const maya::unlocked& cap, const std::string& a
     sink(StreamStarted{});
 
     std::string err;
-    auto live = acquire(cap, agent_id, err);
+    auto live = acquire(cap, agent_id, err, req.cancel ? req.cancel->token() : std::stop_token{});
     if (!live) {
         StreamError e; e.message = err;
         sink(std::move(e));

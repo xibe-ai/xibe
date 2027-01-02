@@ -10,6 +10,7 @@
 // snapshot), but the act of walking the disk is a separate concern.
 
 #include <cstddef>
+#include <functional>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -35,17 +36,35 @@ list_workspace_files(std::size_t cap = 5000);
 // early, publishing nothing, once `stop` is requested.
 void prewarm_workspace_files(std::stop_token stop = {}, std::size_t cap = 5000);
 
-// Drop the CALLING thread to the lowest scheduling priority the platform
-// offers (SCHED_IDLE on Linux, nice+19 elsewhere). For SPECULATIVE work
-// only — the `@`/`#` prewarms build caches for pickers the user may never
-// open, so they must run on cores nothing else wants.
+// Drops the CALLING thread to the lowest scheduling priority the platform
+// offers (SCHED_IDLE on Linux, background QoS on macOS). For SPECULATIVE
+// work only — the `@`/`#` prewarms build caches for pickers the user may
+// never open, so they must run on cores nothing else wants.
 //
 // Exists because "background thread" was only ever true of the THREAD: the
 // symbol scan fanned out to min(cores, 12) workers at full priority and
 // pinned every core for ~6 s at launch (1129% measured on a 2864-file
 // tree), which is issue #38 and half of #36. Priority, not thread count,
 // is what makes work actually background.
-void deprioritize_prewarm_thread() noexcept;
+//
+// When this ends, or `stop` is requested while it lives, the thread gets its
+// priority back (where the system allows it): quitting waits for the thread,
+// and on a busy machine an idle one may not run for seconds, not even to see
+// the stop or to exit.
+//
+// Never spawn a process, or take a lock others wait on, under it: a child
+// inherits the priority, and whoever waits for it then waits for an idle
+// machine.
+class PrewarmPriority {
+public:
+    explicit PrewarmPriority(const std::stop_token& stop);
+    ~PrewarmPriority() { raise_(); }
+    PrewarmPriority(const PrewarmPriority&) = delete;
+    PrewarmPriority& operator=(const PrewarmPriority&) = delete;
+private:
+    std::function<void()> raise_;
+    std::stop_callback<std::function<void()>> on_stop_;
+};
 
 // Non-blocking: has the file list been built yet? The composer opens the
 // `@` picker INSTANTLY and shows an "indexing…" hint until this is true.

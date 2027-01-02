@@ -12,8 +12,10 @@
 #include "xibe/domain/ui_theme.hpp"
 #include "xibe/domain/ui_live.hpp"
 #include "xibe/runtime/view/palette.hpp"
+#include "xibe/runtime/view/view.hpp"
 #include <maya/style/schemes.hpp>
 #include "xibe/runtime/view/thread/seam.hpp"
+#include "xibe/runtime/view/thread/turn/turn.hpp"
 #include <maya/core/motion.hpp>
 #include "xibe/runtime/panel/appearance.hpp"
 #include "xibe/runtime/view/panels.hpp"
@@ -21,6 +23,7 @@
 #include <maya/core/render_context.hpp>
 #include <maya/print.hpp>
 
+#include <algorithm>
 #include <cstdio>
 #include <optional>
 #include <string>
@@ -497,7 +500,53 @@ TEST_CASE("appearance: compact turns changes the seam's height AND its rows") {
     ui_prefs::publish(ui_prefs::Prefs{});
 }
 
+TEST_CASE("appearance: the compact layout is fewer rows, same words") {
+    // `compact turns` once changed nothing at all in the filled shape.
+    Model m;
+    m.d.current.id = ThreadId{"compact"};
+    Message ask;  ask.role  = Role::User;      ask.text  = "first line\nsecond line";
+    Message said; said.role = Role::Assistant; said.text = "the answer";
+    Message next; next.role = Role::User;      next.text = "and then";
+    m.d.current.messages = {ask, said, next};
+    const auto draw = [&](std::string_view shape, bool dense) {
+        maya::look::set_shape(shape, dense);
+        std::string out;
+        for (std::size_t i = 0; i < 3; ++i) {
+            if (i > 0 && ui::gap_before_run(m.d.current.messages, i)) out += '\n';
+            auto cfg = m.d.current.messages[i].role == Role::User
+                ? ui::turn_config(m.d.current.messages[i], i, 1, m, false)
+                : ui::turn_config_for_assistant_run(i, i + 1, 1, m);
+            out += maya::render_to_string(maya::Turn{std::move(cfg)}.build(), 60) + '\n';
+        }
+        return out;
+    };
+    for (const std::string_view shape : {"stroke", "fill"}) {
+        const std::string roomy = draw(shape, false), dense = draw(shape, true);
+        CHECK_MESSAGE(std::ranges::count(dense, '\n') + 4 <= std::ranges::count(roomy, '\n'), shape);
+        for (const char* words : {"first line", "second line", "the answer", "and then"})
+            CHECK_MESSAGE(dense.find(words) != std::string::npos, words);
+        CHECK(roomy.find("You") != std::string::npos);
+        CHECK(dense.find("You") == std::string::npos);
+        // Only a reply is numbered; a prompt said the number of the turn before.
+        CHECK(roomy.find("turn 1") == roomy.rfind("turn 1"));
+    }
+    maya::look::set_shape("");
+}
 
+TEST_CASE("appearance: a very short terminal gets the compact layout by itself") {
+    Model m;
+    m.d.ui().shape = "stroke";   // the filled shape's seam is one row either way
+    for (const int rows : {12, 13}) {
+        m.ui.term_cols = 80;
+        m.ui.term_rows = rows;
+        (void)ui::view(m);
+        CHECK(maya::look::dense() == (rows == 12));
+        CHECK(ui::gap_rows() == (rows == 12 ? 1 : 3));
+        CHECK_FALSE(m.d.ui().compact_turns);
+    }
+    ui_prefs::publish(ui_prefs::Prefs{});
+    maya::look::set_shape("");
+}
 
 TEST_CASE("appearance: the palette follows the chosen theme") {
     // THE regression this file exists for. Every colour in xibe used to

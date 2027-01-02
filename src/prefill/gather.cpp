@@ -71,6 +71,28 @@ namespace {
     return body;
 }
 
+// A project's instruction file. Git stores links, so a clone can ship
+// `AGENTS.md -> /proc/self/environ`, and its contents would go to the provider
+// with the first message. A link may lead anywhere inside the project, or to
+// another instruction file (a shared CLAUDE.md); the user's own files
+// (~/.xibe, ~/.claude) are not read through here and may link anywhere.
+[[nodiscard]] std::string read_project_file(const std::filesystem::path& p) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path real = fs::canonical(p, ec);
+    if (ec) return {};
+    // `--workspace /` lifts the file tools' limits; it does not make the
+    // whole disk the project.
+    fs::path root = tools::util::workspace_root();
+    if (root == root.root_path()) root = tools::util::project_root();
+    root = fs::weakly_canonical(root, ec);
+    const bool inside = !ec && std::ranges::mismatch(root, real).in1 == root.end();
+    const auto name = real.filename();
+    if (!inside && name != "AGENTS.md" && name != "CLAUDE.md" && name != "CLAUDE.local.md")
+        return "[" + p.filename().string() + " is a link to a file outside the project, so it was NOT read]";
+    return read_memory_cached(p);
+}
+
 // One scope's records, pared to the prompt's byte budget by select_for_prompt
 // (pinned first, then by hits and recency); the rest stay on disk.
 [[nodiscard]] tools::memory::PromptSelection select(std::vector<tools::memory::Record> rs) {
@@ -150,16 +172,17 @@ Inputs gather(Io io, SectionSet on) {
     }
     if (on.has(S::AgentsMd))
         in.agents_md = read_agents_md(tools::util::workspace_root(), tools::util::project_root(),
-                                      resolve_global_agents_md(&read_memory_cached), &read_memory_cached);
+                                      resolve_global_agents_md(&read_memory_cached),
+                                      &read_project_file, &read_memory_cached);
     if (on.has(S::ClaudeMd)) {
         // Same paths as Claude Code: ~/.claude/CLAUDE.md, ./CLAUDE.md with
         // ./.claude/CLAUDE.md, and ./CLAUDE.local.md.
         const auto user_path = resolve_user_claude_md();
         in.claude_user = user_path.empty() ? std::string{} : read_memory_cached(user_path);
         in.claude_project = join_project_claude_md(
-            read_memory_cached(std::filesystem::path{kProjectClaudeMd[0]}),
-            read_memory_cached(std::filesystem::path{kProjectClaudeMd[1]}));
-        in.claude_local = read_memory_cached(std::filesystem::path{"CLAUDE.local.md"});
+            read_project_file(std::filesystem::path{kProjectClaudeMd[0]}),
+            read_project_file(std::filesystem::path{kProjectClaudeMd[1]}));
+        in.claude_local = read_project_file(std::filesystem::path{"CLAUDE.local.md"});
     }
     if (on.has(S::LearnedMemory)) {
         in.learned_user    = learned_of(tools::memory::load_recent_user());

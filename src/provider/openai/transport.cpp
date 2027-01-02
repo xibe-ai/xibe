@@ -41,8 +41,10 @@
 #include <fstream>
 #include <optional>
 #include <random>
+#include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -166,10 +168,14 @@ struct StreamCtx {
     // The hold buffer accumulates content that COULD still be tool JSON.
     // We track brace depth to know when a JSON object is complete.
     std::string text_hold;          // buffered text under suspicion
+    bool        saw_end   = false;  // finish_reason or [DONE] arrived
+    bool        saw_event = false;  // any SSE event at all
+    std::string plain_body;         // the body so far, until the first event
     bool        holding   = false;  // currently buffering potential tool JSON
     bool        salvage_eligible = true;  // can still be a tool call (start of response)
     bool        any_text_flushed = false;
     int         salvage_seq = 0;    // uniquifies synthesised salvage call ids
+    std::string mint = wire::mint_tag();   // and this, across requests
     std::vector<std::string> known_tools;  // tool names we may salvage to
     // Memory tools are normally too destructive to infer from leaked JSON.
     // The request setup enables only the operation the latest user explicitly
@@ -215,6 +221,11 @@ struct StreamCtx {
     bool in_string = false;         // inside a JSON string literal
     bool escape_next = false;       // next char is escaped in string
     std::size_t json_start = std::string::npos;  // offset where current JSON began
+    // Wrapper bytes taken off the front of the hold. Most answers that open
+    // with a fence are code, not a call: if this one turns out to be prose,
+    // they are put back. Once a call was found they really were a wrapper.
+    std::string stripped;
+    bool        call_found = false;
     bool saw_wrapper = false;  // have we seen any tool wrapper (```, <tool_call>) this hold?
 
     StopReason stop_reason = StopReason::Unspecified;
@@ -265,7 +276,7 @@ void close_open_tools(StreamCtx& ctx) {
         // whatever accumulated, so it reaches the model as "unknown tool:
         // <full name>" instead of silently vanishing mid-turn.
         if (!slot.started && !slot.name.empty()) {
-            if (slot.id.empty()) slot.id = "call_late";
+            if (slot.id.empty()) slot.id = "call_late_" + ctx.mint;
             ctx.sink(StreamToolUseStart{ToolCallId{slot.id},
                                         ToolName{slot.name}});
             if (!slot.args.empty())
@@ -374,7 +385,7 @@ void close_open_tools(StreamCtx& ctx) {
 void flush_text_slice(StreamCtx& ctx, std::size_t len) {
     if (len == 0) return;
     std::string_view slice{ctx.text_hold.data(), len};
-    ctx.sink(StreamTextDelta{std::string{slice}});
+    ctx.sink(StreamTextDelta{std::exchange(ctx.stripped, {}) + std::string{slice}});
     ctx.any_text_flushed = true;
     ctx.text_hold.erase(0, len);
     // Reset JSON parse state since we removed prefix.
@@ -554,7 +565,13 @@ std::string extract_think_spans(StreamCtx& ctx, std::string_view in) {
 
 void flush_text_hold(StreamCtx& ctx) {
     ctx.holding = false;
-    if (ctx.text_hold.empty()) return;
+    const std::string stripped = std::exchange(ctx.stripped, {});
+    if (ctx.text_hold.empty()) {
+        // The fence that closes a block already shown. With nothing shown, a
+        // lone wrapper is a call that never came: not an answer.
+        if (!stripped.empty() && ctx.any_text_flushed) ctx.sink(StreamTextDelta{stripped});
+        return;
+    }
     if (hold_is_truncated_tool_json(ctx.text_hold)) {
         // Weak-model heterogeneity event: the model tried to call a tool by
         // leaking JSON into content and got cut off. The bytes are dropped
@@ -573,7 +590,7 @@ void flush_text_hold(StreamCtx& ctx) {
         ctx.text_hold.clear();   // complete leak naming an unadvertised tool
         return;
     }
-    ctx.sink(StreamTextDelta{ctx.text_hold});
+    ctx.sink(StreamTextDelta{stripped + ctx.text_hold});
     ctx.any_text_flushed = true;
     ctx.text_hold.clear();
 }
@@ -643,7 +660,7 @@ void ensure_nonempty_turn(StreamCtx& ctx) {
         else if (p.is_string()) args = p.get<std::string>();
     }
 
-    std::string call_id = "call_salvaged_" + std::to_string(ctx.salvage_seq++);
+    std::string call_id = "call_salvaged_" + std::to_string(ctx.salvage_seq++) + "_" + ctx.mint;
     // The model bypassed the structured tool channel and we recovered it
     // from leaked content JSON. Works, but it's a MODEL CAPABILITY smell:
     // frequent salvage on a given (model, host) means its native tool
@@ -766,6 +783,7 @@ void ensure_nonempty_turn(StreamCtx& ctx) {
         
         std::size_t removed = orig - sv.size();
         if (removed > 0) {
+            if (!ctx.call_found) ctx.stripped.append(ctx.text_hold, 0, removed);
             ctx.text_hold.erase(0, removed);
             // Reset ALL parse state since we removed content.
             ctx.json_start = std::string::npos;
@@ -824,6 +842,8 @@ void ensure_nonempty_turn(StreamCtx& ctx) {
                                            end - ctx.json_start};
                 if (emit_salvaged_tool(ctx, candidate)) {
                     any_emitted = true;
+                    ctx.call_found = true;
+                    ctx.stripped.clear();
                     // Remove the emitted JSON from hold.
                     ctx.text_hold.erase(0, end);
                     ctx.json_start = std::string::npos;
@@ -840,6 +860,8 @@ void ensure_nonempty_turn(StreamCtx& ctx) {
                     // mistype), drop it instead of dumping raw JSON. Otherwise
                     // it's prose — flush as text.
                     if (hold_is_unknown_tool_call(candidate, ctx.known_tools)) {
+                        ctx.call_found = true;
+                        ctx.stripped.clear();
                         ctx.text_hold.erase(0, end);
                         ctx.json_start = std::string::npos;
                         ctx.brace_depth = 0;
@@ -874,6 +896,8 @@ void ensure_nonempty_turn(StreamCtx& ctx) {
                                            end - ctx.json_start};
                 if (emit_salvaged_tool_array(ctx, candidate)) {
                     any_emitted = true;
+                    ctx.call_found = true;
+                    ctx.stripped.clear();
                     ctx.text_hold.erase(0, end);
                     ctx.json_start = std::string::npos;
                     ctx.brace_depth = 0;
@@ -1047,6 +1071,8 @@ void handle_delta(StreamCtx& ctx, const json& delta) {
                     ctx.in_string = false;
                     ctx.escape_next = false;
                     ctx.saw_wrapper = false;
+                    ctx.stripped.clear();
+                    ctx.call_found = false;
                     (void)try_incremental_salvage(ctx);
                     // If it was a complete tool call, try_incremental_salvage
                     // already emitted it and cleared the hold.
@@ -1070,6 +1096,7 @@ void handle_delta(StreamCtx& ctx, const json& delta) {
             ctx.any_structured_tool = true;
             ctx.holding = false;
             ctx.text_hold.clear();
+            ctx.stripped.clear();
             ctx.salvage_eligible = false;  // real tool call, no need for salvage
         }
         int array_pos = -1;
@@ -1202,6 +1229,10 @@ void handle_delta(StreamCtx& ctx, const json& delta) {
                     fn_name = fn["name"].get<std::string>();
                 if (fn.contains("arguments") && fn["arguments"].is_string())
                     fn_args = fn["arguments"].get<std::string>();
+                else if (fn.contains("arguments") && fn["arguments"].is_object())
+                    // Ollama's shape on a chat wire (some gateways pass it on).
+                    // `{}` beside a string stream is a placeholder, not args.
+                    if (!fn["arguments"].empty()) fn_args = fn["arguments"].dump();
             }
             // The NAME can arrive in fragments too, not just the arguments.
             //
@@ -1249,7 +1280,7 @@ void handle_delta(StreamCtx& ctx, const json& delta) {
             }();
             if (!slot.started && !slot.name.empty() && name_is_known) {
                 if (slot.id.empty())
-                    slot.id = "call_" + std::to_string(index);
+                    slot.id = "call_" + std::to_string(index) + "_" + ctx.mint;
                 ctx.sink(StreamToolUseStart{ToolCallId{slot.id},
                                             ToolName{slot.name}});
                 slot.started = true;
@@ -1447,6 +1478,7 @@ void mark_claude_cache_points(json& messages) {
 void dispatch_data(StreamCtx& ctx, std::string_view data) {
     if (data.empty()) return;
     if (data == "[DONE]") {
+        ctx.saw_end = true;
         close_open_tools(ctx);
         if (!ctx.terminated) {
             flush_reasoning_details(ctx);
@@ -1517,6 +1549,7 @@ void dispatch_data(StreamCtx& ctx, std::string_view data) {
     // don't let the server's "stop" overwrite it — weak local models report
     // finish_reason=stop even when they emitted a tool call as JSON in content.
     if (choice.contains("finish_reason") && choice["finish_reason"].is_string()) {
+        ctx.saw_end = true;
         auto server_reason = parse_openai_finish(
             choice["finish_reason"].get<std::string_view>());
         if (ctx.stop_reason != StopReason::ToolUse)
@@ -1530,8 +1563,12 @@ void dispatch_data(StreamCtx& ctx, std::string_view data) {
 // lines, dispatch on the blank-line terminator. The framing itself is the
 // shared wire::SseFramer; OpenAI just ignores the (always-empty) event name.
 void feed_sse(StreamCtx& ctx, const char* data, size_t len) {
+    // No event yet: this may be no event stream at all (see run_stream_sync).
+    if (!ctx.saw_event && ctx.plain_body.size() < 64 * 1024)
+        ctx.plain_body.append(data, std::min(len, 64 * 1024 - ctx.plain_body.size()));
     ctx.sse.feed(data, len, [&](std::string_view event, std::string_view payload,
                                 char* padded) {
+        if (!payload.empty()) ctx.saw_event = true;
         // llama.cpp (and some proxies) deliver mid-stream failures as a
         // NAMED SSE event — `event: error` + a JSON body — under HTTP 200.
         // OpenAI itself never names events, so the old parser ignored the
@@ -1699,7 +1736,7 @@ void handle_native_message(StreamCtx& ctx, const json& message) {
             if (name.empty()) continue;
             std::string id = "call_native_"
                 + std::to_string(ctx.salvage_seq++) + "_"
-                + std::to_string(idx++);
+                + std::to_string(idx++) + "_" + ctx.mint;
             ctx.sink(StreamToolUseStart{ToolCallId{id}, ToolName{name}});
             ctx.sink(StreamToolUseDelta{ToolCallId{id}, args});
             ctx.sink(StreamToolUseEnd{ToolCallId{id}});
@@ -2655,6 +2692,47 @@ provider::StreamResult run_stream_sync(Request req, EventSink sink, http::Cancel
                   std::format("host={} terminated={}",
                               req.endpoint.host, ctx.terminated ? 1 : 0));
 
+    // A gateway's {"error":...} sent as plain JSON under a 200: no event ever
+    // arrived, and the reason was thrown away with the body.
+    if (result && !native && !ctx.terminated && !ctx.saw_event && sc.http_status < 300) {
+        const json j = json::parse(ctx.plain_body, nullptr, /*allow_exceptions=*/false);
+        if (j.is_object() && j.contains("error"))
+            if (auto said = dialect::error_message()(j)) {
+                StreamError err{*said, std::nullopt};
+                const json& e = j["error"];
+                if (e.is_object() && e.contains("code") && e["code"].is_number_integer())
+                    if (const int code = e["code"].get<int>(); code >= 400 && code <= 599)
+                        err.http_status = code;
+                ctx.sink(std::move(err));
+                ctx.terminated = true;
+            }
+    }
+
+    // Did the stream end, or was it cut? finish_reason or [DONE] says it
+    // ended. Neither one, with a tool call still open, is a cut: its arguments
+    // are incomplete however well they parse. For plain text it is a cut only
+    // on a host known to send the marker; a few servers never do. From one we
+    // don't know yet it could be either, so the user is told, once per host.
+    static maya::snapshot<std::set<std::string>> marks_end, told;
+    bool cut_off = false, unmarked = false;
+    if (result && !native && !ctx.terminated) {
+        const std::string host = host_key(req.endpoint.host, req.endpoint.port);
+        // True when `host` was not in `known` yet.
+        const auto note = [&host](maya::snapshot<std::set<std::string>>& known) {
+            if (known.load()->contains(host)) return false;
+            (void)known.update([](const std::set<std::string>& s, const std::string& h) {
+                auto n = s; n.insert(h); return n;
+            }, host);
+            return true;
+        };
+        if (ctx.saw_end) {
+            (void)note(marks_end);
+        } else if (ctx.saw_event) {
+            cut_off = marks_end.load()->contains(host) || ctx.tools.any_open();
+            if (!cut_off) unmarked = note(told);
+        }
+    }
+
     // Whole post-loop through the SHARED epilogue: one terminal event, correct
     // precedence, identical to every other provider. on_any_end closes an open
     // tool block on both paths; before_finish (success only) salvages a
@@ -2720,6 +2798,8 @@ provider::StreamResult run_stream_sync(Request req, EventSink sink, http::Cancel
         .on_any_end = [&ctx]() {
             close_open_tools(ctx);
         },
+        .expects_terminal_event = cut_off,
+        .unmarked_end = unmarked,
     });
 }
 

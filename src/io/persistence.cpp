@@ -3280,31 +3280,70 @@ void debug_set_settings_baseline(std::string_view json_text) {
 namespace {
 store::Settings load_settings_from_disk();
 
-// Set when settings.json exists but cannot be parsed. Until a load reads it
-// cleanly again, NO save may replace it: this process's record is defaults,
-// and writing it would turn a hand-edit typo (or a file from a future build
-// this one cannot read) into the loss of every setting. The bad file is
-// copied aside once so the user can recover it.
-std::atomic<bool>& settings_unreadable() {
-    static std::atomic<bool> b{false};
+// Why settings.json can't be read, if it can't. Found at LOAD, no save may
+// replace the file until a load reads it cleanly again: this process's record
+// is defaults, and writing it would turn a hand-edit typo (or a file from a
+// future build this one cannot read) into the loss of every setting. Found at
+// SAVE, the record is the user's real one and only the file is bad, so saving
+// carries on as soon as the file parses. The bad file is copied aside so the
+// user can recover it.
+enum class Unreadable { No, AtLoad, AtSave };
+std::atomic<Unreadable>& settings_unreadable() {
+    static std::atomic<Unreadable> b{Unreadable::No};
     return b;
+}
+
+// Names of settings the last load skipped for their type (settings_ignored()).
+maya::snapshot<std::string>& ignored_settings() {
+    static maya::snapshot<std::string> s{std::string{}};
+    return s;
+}
+
+// What the user is told (settings_problem()). Empty: nothing is wrong.
+maya::snapshot<std::string>& settings_trouble() {
+    static maya::snapshot<std::string> s{std::string{}};
+    return s;
 }
 
 void quarantine_settings(const fs::path& p) {
     std::error_code ec;
-    const auto stamp = std::chrono::duration_cast<std::chrono::seconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count();
+    // Named by content: every launch meets the same broken file, and one
+    // copy of it is enough.
+    const auto bytes = persistence::peek_file(p);
     fs::path aside = p;
-    aside += ".unreadable-" + std::to_string(stamp);
-    fs::copy_file(p, aside, fs::copy_options::skip_existing, ec);
+    aside += ".unreadable-" + blobs::name_for(bytes.value_or(std::string{}));
+    if (bytes) fs::copy_file(p, aside, fs::copy_options::skip_existing, ec);
     AGT_LOG(Persist, Error, "settings.load",
             "result=unreadable path={} kept_copy={} — settings will not be saved "
-            "until the file parses", p.string(), ec ? std::string{"no"} : aside.string());
+            "until the file parses", p.string(), ec || !bytes ? std::string{"no"} : aside.string());
+}
+
+void mark_unreadable(Unreadable when, std::string why) {
+    // nlohmann prefixes its own exception id; the user needs the sentence.
+    if (const auto end = why.find("] "); why.starts_with("[json.exception") && end != why.npos)
+        why.erase(0, end + 2);
+    settings_trouble().store(settings_path().string() + " can't be read, so settings are not "
+                             "saved until it is fixed: " + why);
+    if (settings_unreadable().exchange(when) == Unreadable::No)
+        quarantine_settings(settings_path());
+}
+
+void mark_readable() {
+    if (settings_unreadable().exchange(Unreadable::No) != Unreadable::No)
+        settings_trouble().store(std::string{});
 }
 } // namespace
 
 bool settings_file_unreadable() noexcept {
-    return settings_unreadable().load(std::memory_order_acquire);
+    return settings_unreadable().load(std::memory_order_acquire) != Unreadable::No;
+}
+
+std::string settings_problem() { return *settings_trouble().load(); }
+
+std::string settings_ignored() {
+    const auto names = ignored_settings().load();
+    if (names->empty()) return {};
+    return settings_path().string() + " has values xibe can't use, so it skipped them: " + *names;
 }
 
 store::Settings load_settings(Io io) {
@@ -3375,22 +3414,44 @@ namespace {
 
 store::Settings load_settings_from_disk() {
     store::Settings s;
+    // The keys live in their own file, so a bad settings.json must not sign
+    // the user out of every provider too.
+    const auto unreadable = [&s](std::string why) {
+        s.provider_keys = auth::keys::load();
+        loaded_keys().store(s.provider_keys);
+        mark_unreadable(Unreadable::AtLoad, std::move(why));
+    };
     std::ifstream ifs(settings_path());
     if (!ifs) {
         std::error_code ec;
         // Absent is a fresh install; present-but-unopenable is not.
-        const bool present = fs::exists(settings_path(), ec);
-        settings_unreadable().store(present, std::memory_order_release);
-        if (present) quarantine_settings(settings_path());
+        if (fs::exists(settings_path(), ec)) unreadable("it could not be opened");
+        else                                 mark_readable();
         return s;
     }
     try {
         json j; ifs >> j;
-        if (!j.is_object()) throw std::runtime_error("settings.json is not an object");
-        settings_unreadable().store(false, std::memory_order_release);
+        if (!j.is_object()) throw std::runtime_error("it is not a JSON object");
         loaded_baseline().store(j);
-        s.model_id = ModelId{j.value("model_id", "")};
-        s.profile = static_cast<Profile>(j.value("profile", 0));
+        // A value of the wrong type (a hand edit) costs that one setting, not
+        // all of them: it keeps its default and the user is told its name.
+        std::string ignored;
+        const auto val = [&ignored](const json& o, const char* k, auto def) -> decltype(o.value(k, def)) {
+            try { return o.value(k, def); }
+            catch (const json::exception&) {
+                ignored += (ignored.empty() ? "" : ", ") + std::string{k};
+                return def;
+            }
+        };
+        s.model_id = ModelId{val(j, "model_id", "")};
+        // A profile xibe can't use becomes Ask, not the default: whoever wrote
+        // it was setting a limit, and Write is the loosest one.
+        if (const auto p = j.find("profile"); p != j.end()) {
+            const int n = p->is_number_integer() ? p->get<int>() : -1;
+            const bool known = n >= 0 && n <= static_cast<int>(Profile::Minimal);
+            s.profile = known ? static_cast<Profile>(n) : Profile::Ask;
+            if (!known) ignored += std::string{ignored.empty() ? "" : ", "} + "profile (using Ask)";
+        }
         // Appearance. Read field by field with the struct's own defaults as
         // the fallback, so a config written by an older build — or one a
         // user hand-edited badly — degrades to the default look rather than
@@ -3430,9 +3491,9 @@ store::Settings load_settings_from_disk() {
             if (static_cast<int>(s.ui.scrollback) > static_cast<int>(ui_prefs::Scrollback::Auto))
                 s.ui.scrollback = ui_prefs::Scrollback::Auto;
         }
-        auto favs = j.value("favorite_models", std::vector<std::string>{});
+        auto favs = val(j, "favorite_models", std::vector<std::string>{});
         for (auto& f : favs) s.favorite_models.push_back(ModelId{std::move(f)});
-        s.provider = j.value("provider", "");
+        s.provider = val(j, "provider", "");
         // PROVIDER KEYS NO LONGER LIVE HERE — they rest sealed in the
         // auth::keys vault (provider-keys.json, keystore-mirrored). The
         // vault's existence is NOT a signal of content, so the map is
@@ -3480,7 +3541,7 @@ store::Settings load_settings_from_disk() {
             for (auto& v : j["recent_models"])
                 if (v.is_string()) s.recent_models.push_back(v.get<std::string>());
         }
-        s.effort = j.value("effort", "");
+        s.effort = val(j, "effort", "");
         if (j.contains("reasoning_effort_overrides")
             && j["reasoning_effort_overrides"].is_object()) {
             for (auto& [k, v] : j["reasoning_effort_overrides"].items())
@@ -3520,9 +3581,9 @@ store::Settings load_settings_from_disk() {
                 if (v.is_number_unsigned() && v.get<unsigned>() <= 2u)
                     s.reasoning_echo[k] = static_cast<std::uint8_t>(v.get<unsigned>());
         }
-        auto grants = j.value("always_allow_tools", std::vector<std::string>{});
+        auto grants = val(j, "always_allow_tools", std::vector<std::string>{});
         s.always_allow_tools = std::move(grants);
-        s.context_1m_blocked = j.value("context_1m_blocked", false);
+        s.context_1m_blocked = val(j, "context_1m_blocked", false);
         // ACCOUNT-SCOPED entitlements (see domain/entitlement.hpp). Keys are
         // opaque strings built by entitlement::key_for; stored as an object
         // so a hand-edited settings.json stays readable.
@@ -3531,9 +3592,9 @@ store::Settings load_settings_from_disk() {
                 if (v.is_boolean() && v.get<bool>())
                     s.entitlements[k] = true;
         }
-        s.show_changes_strip = j.value("show_changes_strip", false);
-        s.show_reasoning     = j.value("show_reasoning", false);
-        s.auto_title         = j.value("auto_title", true);
+        s.show_changes_strip = val(j, "show_changes_strip", false);
+        s.show_reasoning     = val(j, "show_reasoning", false);
+        s.auto_title         = val(j, "auto_title", true);
         // Older builds wrote a token count (-1 = near the window) and a
         // separate "auto_compact" switch. A token count has no share of an
         // unknown window, so it reads as auto.
@@ -3553,17 +3614,17 @@ store::Settings load_settings_from_disk() {
             for (auto e = it->begin(); e != it->end(); ++e) {
                 if (!e->is_object() || e.key().empty() || e.key().size() > 64) continue;
                 smart::SlotOverride o;
-                o.model = e->value("model", "");
+                o.model = val(*e, "model", "");
                 if (o.model.empty()) continue;
-                o.effort   = effort_from_wire(e->value("effort", ""));
-                o.provider = e->value("provider", "");
+                o.effort   = effort_from_wire(val(*e, "effort", ""));
+                o.provider = val(*e, "provider", "");
                 o.set      = true;
                 s.subagent_models[e.key()] = std::move(o);
             }
         }
-        s.commit_attribution = j.value("commit_attribution", false);
-        s.keep_retrying      = j.value("keep_retrying", false);
-        s.questions          = j.value("questions", true);
+        s.commit_attribution = val(j, "commit_attribution", false);
+        s.keep_retrying      = val(j, "keep_retrying", false);
+        s.questions          = val(j, "questions", true);
         if (const auto it = j.find("background_notify"); it != j.end() && it->is_string()) {
             const auto v = it->get<std::string>();
             if (v == "turn" || v == "message" || v == "off") s.background_notify = v;
@@ -3595,7 +3656,7 @@ store::Settings load_settings_from_disk() {
         if (j.contains("sandbox") && j["sandbox"].is_object()) {
             const auto& b = j["sandbox"];
             auto& c = s.sandbox;
-            c.configured   = b.value("configured", true);  // present ⇒ user-set
+            c.configured   = val(b, "configured", true);  // present ⇒ user-set
             // The engine. Clamped rather than cast blind: a hand-edited
             // settings.json is a supported input, and an out-of-range value
             // here would pick a backend that does not exist.
@@ -3605,7 +3666,6 @@ store::Settings load_settings_from_disk() {
                 // load, and the next save writes the current value. Read-old,
                 // write-new, never write-old -- the same shape as the
                 // entitlements migration above.
-                (void)b.value("backend", 0);
                 c.backend = sandbox_cfg::LinuxBackend::Claybin;
             }
             // A wrong-typed value keeps the default instead of throwing: a
@@ -3727,30 +3787,30 @@ store::Settings load_settings_from_disk() {
         if (j.contains("rag") && j["rag"].is_object()) {
             const auto& r = j["rag"];
             auto& c = s.rag;
-            c.configured        = r.value("configured", true); // present ⇒ user-set
+            c.configured        = val(r, "configured", true); // present ⇒ user-set
             c.mode              = static_cast<store::RagMode>(
-                                      r.value("mode", static_cast<int>(c.mode)));
-            c.skills            = r.value("skills", c.skills);
-            c.memory            = r.value("memory", c.memory);
-            c.mcp_resources     = r.value("mcp_resources", c.mcp_resources);
-            c.contextual        = r.value("contextual", c.contextual);
-            c.dedup             = r.value("dedup", c.dedup);
-            c.mmr               = r.value("mmr", c.mmr);
-            c.stitch            = r.value("stitch", c.stitch);
-            c.autocut           = r.value("autocut", c.autocut);
-            c.prf               = r.value("prf", c.prf);
-            c.corrective        = r.value("corrective", c.corrective);
-            c.graph             = r.value("graph", c.graph);
-            c.expand            = r.value("expand", c.expand);
-            c.hyde              = r.value("hyde", c.hyde);
-            c.fusion            = r.value("fusion", c.fusion);
-            c.adaptive_fusion   = r.value("adaptive_fusion", c.adaptive_fusion);
-            c.proactive         = r.value("proactive", c.proactive);
-            c.proactive_min_conf= r.value("proactive_min_conf", c.proactive_min_conf);
-            c.proactive_bytes   = r.value("proactive_bytes", c.proactive_bytes);
-            c.persist           = r.value("persist", c.persist);
-            c.learn             = r.value("learn", c.learn);
-            c.trace             = r.value("trace", c.trace);
+                                      val(r, "mode", static_cast<int>(c.mode)));
+            c.skills            = val(r, "skills", c.skills);
+            c.memory            = val(r, "memory", c.memory);
+            c.mcp_resources     = val(r, "mcp_resources", c.mcp_resources);
+            c.contextual        = val(r, "contextual", c.contextual);
+            c.dedup             = val(r, "dedup", c.dedup);
+            c.mmr               = val(r, "mmr", c.mmr);
+            c.stitch            = val(r, "stitch", c.stitch);
+            c.autocut           = val(r, "autocut", c.autocut);
+            c.prf               = val(r, "prf", c.prf);
+            c.corrective        = val(r, "corrective", c.corrective);
+            c.graph             = val(r, "graph", c.graph);
+            c.expand            = val(r, "expand", c.expand);
+            c.hyde              = val(r, "hyde", c.hyde);
+            c.fusion            = val(r, "fusion", c.fusion);
+            c.adaptive_fusion   = val(r, "adaptive_fusion", c.adaptive_fusion);
+            c.proactive         = val(r, "proactive", c.proactive);
+            c.proactive_min_conf= val(r, "proactive_min_conf", c.proactive_min_conf);
+            c.proactive_bytes   = val(r, "proactive_bytes", c.proactive_bytes);
+            c.persist           = val(r, "persist", c.persist);
+            c.learn             = val(r, "learn", c.learn);
+            c.trace             = val(r, "trace", c.trace);
             // Registry-owned rows, read by walking the table — a knob added
             // there is loaded here with no edit. Keys are the row ids
             // ("rag.mmr_lambda"), stored flat so a rename is visible in the
@@ -3768,21 +3828,21 @@ store::Settings load_settings_from_disk() {
                 (void)settings::registry::set(c, d, as_text);
             }
             // Embeddings. Absent keys leave the env-derived default intact.
-            c.embed_backend        = r.value("embed_backend", c.embed_backend);
-            c.embed_model          = r.value("embed_model", c.embed_model);
-            c.embed_host           = r.value("embed_host", c.embed_host);
+            c.embed_backend        = val(r, "embed_backend", c.embed_backend);
+            c.embed_model          = val(r, "embed_model", c.embed_model);
+            c.embed_host           = val(r, "embed_host", c.embed_host);
             c.embed_port           = static_cast<std::uint16_t>(
-                                        r.value("embed_port", static_cast<int>(c.embed_port)));
-            c.embed_tls            = r.value("embed_tls", c.embed_tls);
-            c.embed_path           = r.value("embed_path", c.embed_path);
-            c.embed_model_path     = r.value("embed_model_path", c.embed_model_path);
-            c.embed_tokenizer_path = r.value("embed_tokenizer_path", c.embed_tokenizer_path);
+                                        val(r, "embed_port", static_cast<int>(c.embed_port)));
+            c.embed_tls            = val(r, "embed_tls", c.embed_tls);
+            c.embed_path           = val(r, "embed_path", c.embed_path);
+            c.embed_model_path     = val(r, "embed_model_path", c.embed_model_path);
+            c.embed_tokenizer_path = val(r, "embed_tokenizer_path", c.embed_tokenizer_path);
             c.embed_dim            = static_cast<std::uint32_t>(
-                                        r.value("embed_dim", static_cast<int>(c.embed_dim)));
+                                        val(r, "embed_dim", static_cast<int>(c.embed_dim)));
         }
         if (j.contains("smart") && j["smart"].is_object()) {
             const auto& sm = j["smart"];
-            s.smart.enabled = sm.value("enabled", false);
+            s.smart.enabled = val(sm, "enabled", false);
             // The seven sub-layer flags (route_internal, orchestrate,
             // route_subagents, learn_routing, outcome_feedback, speculative,
             // recall_plans) are no longer read. Keys left in an existing
@@ -3800,15 +3860,15 @@ store::Settings load_settings_from_disk() {
             const auto slot = [&](const char* model_key, const char* eff_key,
                                   const char* prov_key) {
                 smart::SlotOverride o;
-                o.model = sm.value(model_key, "");
+                o.model = val(sm, model_key, "");
                 if (!o.model.empty()) {
-                    o.effort = effort_from_wire(sm.value(eff_key, ""));
+                    o.effort = effort_from_wire(val(sm, eff_key, ""));
                     o.set    = true;
                     // Missing (settings written before pins were
                     // provider-scoped) ⇒ "" = unknown provenance, honoured
                     // under every provider. Same behaviour as before the
                     // field existed.
-                    o.provider = sm.value(prov_key, "");
+                    o.provider = val(sm, prov_key, "");
                 }
                 return o;
             };
@@ -3904,19 +3964,23 @@ store::Settings load_settings_from_disk() {
         // an export beats a stored value — the layering the locked row in the
         // settings UI advertises.
         settings::registry::apply_env(internal_io(), s.smart);
+        // The next save writes the defaults over them: keep what was there.
+        if (!ignored.empty()) quarantine_settings(settings_path());
+        ignored_settings().store(std::move(ignored));
+        mark_readable();
     } catch (const std::exception& e) {
         util::dbglog("persistence.load_settings", e.what());
-        if (!settings_unreadable().exchange(true)) quarantine_settings(settings_path());
+        unreadable(e.what());
     } catch (...) {
         util::dbglog("persistence.load_settings", "non-std exception");
-        if (!settings_unreadable().exchange(true)) quarantine_settings(settings_path());
+        unreadable("unknown error");
     }
     return s;
 }
 } // namespace
 
 namespace {
-void save_settings_locked(persistence::Held held, const store::Settings& s);
+std::string save_settings_locked(persistence::Held held, const store::Settings& s);
 // The observer waits (a cache drains its queue on it), so it is handed the
 // caller's `unlocked`. Published, not locked: set once by the cache.
 using SettingsObserver = util::Callback<void(const maya::unlocked&)>;
@@ -3927,7 +3991,7 @@ maya::published<const SettingsObserver>& settings_observer() {
 void notify_written(const maya::unlocked& cap);
 }
 
-void save_settings(Io, const maya::unlocked& cap, const store::Settings& s) {
+std::string save_settings(Io, const maya::unlocked& cap, const store::Settings& s) {
     // Held for the WHOLE read-modify-write, not just the write. Two instances
     // each serialise their own full in-memory record, so without this the
     // second writer silently reverts every field the first one changed --
@@ -3935,18 +3999,19 @@ void save_settings(Io, const maya::unlocked& cap, const store::Settings& s) {
     //
     // Taken BEFORE the json is built so the document we emit cannot be
     // composed from state that another process invalidates while we work.
-    persistence::with_shared_file(cap, settings_mu(), settings_path(),
+    std::string err = persistence::with_shared_file(cap, settings_mu(), settings_path(),
         [](const maya::held<lock_levels::file_lane>&, persistence::Held h, store::Settings v) {
-            save_settings_locked(h, v);
+            return save_settings_locked(h, v);
         }, s);
     notify_written(cap);
+    return err;
 }
 
 void save_settings_quiet(Io, const lock_levels::below_file_lane& cap,
                          const store::Settings& s) {
     persistence::with_shared_file(cap, settings_mu(), settings_path(),
         [](const maya::held<lock_levels::file_lane>&, persistence::Held h, store::Settings v) {
-            save_settings_locked(h, v);
+            (void)save_settings_locked(h, v);   // kept for settings_problem()
         }, s);
 }
 
@@ -4369,28 +4434,32 @@ json settings_document(const store::Settings& s) {
     return j;
 }
 
-void save_settings_locked(persistence::Held held, const store::Settings& s) {
+std::string save_settings_locked(persistence::Held held, const store::Settings& s) {
     if (!held.cross_process)
         AGT_LOG(Persist, Warn, "settings.save",
                 "result=unlocked reason=lock_unavailable (concurrent writes may be lost)");
-    // The file on disk could not be read at load, so this record is built on
-    // defaults. Writing it would replace every setting the user has.
-    if (settings_unreadable().load(std::memory_order_acquire)) {
-        AGT_LOG(Persist, Error, "settings.save",
-                "result=refused reason=file_unreadable path={}", settings_path().string());
-        return;
-    }
-
-    json j = settings_document(s);
     // The key vault is its own file, written from the same record inside
     // this same settings section. Merged like settings.json: only keys this
     // process added, changed or removed since it last read the vault are
     // applied, so a stale record can't undo another instance's sign-in or
-    // sign-out.
+    // sign-out. Before the check below: a broken settings.json is no reason
+    // to lose a key.
+    std::string keys_err;
     if (const auto base = loaded_keys().load(); base != s.provider_keys) {
         if (auto merged = auth::keys::save_merged(base, s.provider_keys))
             loaded_keys().store(*merged);
+        else
+            keys_err = "the provider keys could not be written";
     }
+    // The file on disk could not be read at load, so this record is built on
+    // defaults. Writing it would replace every setting the user has.
+    if (settings_unreadable().load(std::memory_order_acquire) == Unreadable::AtLoad) {
+        AGT_LOG(Persist, Error, "settings.save",
+                "result=refused reason=file_unreadable path={}", settings_path().string());
+        return settings_problem();
+    }
+
+    json j = settings_document(s);
 
     // ── Merge, rather than replace ──────────────────────────────────
     //
@@ -4417,17 +4486,20 @@ void save_settings_locked(persistence::Held held, const store::Settings& s) {
         if (fs::exists(path, ec)) {
             on_disk = true;
             std::ifstream ifs(path);
-            bool readable = static_cast<bool>(ifs);
-            if (readable) { try { ifs >> disk; } catch (...) { readable = false; } }
+            std::string why;
+            if (!ifs) why = "it could not be opened";
+            else try { ifs >> disk; } catch (const std::exception& e) { why = e.what(); }
+            if (why.empty() && !disk.is_object()) why = "it is not a JSON object";
             // A sibling can't leave a torn file (writes are atomic renames), so
             // an unparseable one was edited or damaged: keep it, write nothing.
-            if (!readable || !disk.is_object()) {
-                if (!settings_unreadable().exchange(true)) quarantine_settings(path);
+            if (!why.empty()) {
+                mark_unreadable(Unreadable::AtSave, std::move(why));
                 AGT_LOG(Persist, Error, "settings.save",
                         "result=refused reason=file_unreadable path={}", path.string());
-                return;
+                return settings_problem();
             }
         }
+        mark_readable();
         if (disk.is_object()) {
             const json base = loaded_baseline().load();
 
@@ -4549,22 +4621,29 @@ void save_settings_locked(persistence::Held held, const store::Settings& s) {
     // cannot change the file between this check and a write we skip.
     if (on_disk && j == disk) {
         loaded_baseline().store(j);
-        return;
+        settings_trouble().store(keys_err);
+        return keys_err;
     }
 
-    // A failed settings write silently discards the user's provider keys,
-    // model choice and preferences — they simply "don't stick" across
-    // restarts, with nothing to explain why. The result was discarded here.
-    if (!write_json_atomic(internal_io(), data_dir() / "settings.json", j.dump(2)))
+    // A failed settings write silently discards the user's model choice and
+    // preferences — they simply "don't stick" across restarts, with nothing
+    // to explain why. So the reason goes back to the caller.
+    if (!write_atomic(internal_io(), data_dir() / "settings.json", j.dump(2),
+                      {.durability = Durability::Durable, .keep_mode = true,
+                       .follow_link = true})) {
         AGT_LOG(Persist, Error, "settings.save", "result=write_failed path={}",
                 (data_dir() / "settings.json").string());
-    else {
-        // The document we just wrote IS the new baseline. Without this a
-        // second save in the same session would diff against the startup
-        // snapshot, see its own earlier edit as "changed", and keep
-        // re-asserting it over newer values from other instances.
-        loaded_baseline().store(j);
+        settings_trouble().store("settings could not be saved: can't write "
+                                 + (data_dir() / "settings.json").string());
+        return settings_problem();
     }
+    // The document we just wrote IS the new baseline. Without this a
+    // second save in the same session would diff against the startup
+    // snapshot, see its own earlier edit as "changed", and keep
+    // re-asserting it over newer values from other instances.
+    loaded_baseline().store(j);
+    settings_trouble().store(keys_err);
+    return keys_err;
 }
 } // namespace
 

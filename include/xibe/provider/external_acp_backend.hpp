@@ -341,7 +341,8 @@ struct SpawnedAcpAgent {
                                               const std::vector<std::string>& argv,
                                               const acp::InitializeParams&    init,
                                               rpc::Dispatch                   dispatch,
-                                              std::string&                    err);
+                                              std::string&                    err,
+                                              std::stop_token                 stop = {});
 
 } // namespace xibe::provider
 

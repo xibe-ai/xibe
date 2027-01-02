@@ -85,6 +85,25 @@ says 'run ""'        'no prompt'      run ""
 says 'run "" -w DIR' 'no prompt'      run "" -w /tmp
 
 echo
+echo "a prompt is text:"
+# A prompt that is also a subcommand's name ran that subcommand: `xibe run
+# "logout"` deleted the saved sign-in.
+mkdir -p "$XIBE_HOME/credentials"
+printf '{"type":"api_key","api_key":"sk-ant-test"}' > "$XIBE_HOME/credentials/credentials.json"
+"$BIN" run --timeout 0 "logout" >/dev/null 2>&1
+if [ -f "$XIBE_HOME/credentials/credentials.json" ]; then printf 'ok   %s\n' 'run "logout" signs nobody out'
+else printf 'FAIL %s\n' 'run "logout" deleted the sign-in'; fails=$((fails+1)); fi
+rm -rf "$XIBE_HOME/credentials"
+# --timeout 0 is refused once the arguments have parsed, before any request.
+for w in login status help version config hooks skills acp update; do
+    says "run \"$w\""  '--timeout'    run --timeout 0 "$w"
+done
+says 'run "- a list"'    '--timeout'    run --timeout 0 "- fix the list"
+says 'run "-v is …"'     '--timeout'    run --timeout 0 "-v is ignored, why?"
+says 'run -- -v'         '--timeout'    run --timeout 0 -- -v
+says 'run fix logout'    'unknown arg: logout' run fix logout
+
+echo
 echo "still strict:"
 rejects 'run --bogus'                 run --bogus "p"
 rejects 'top-level --bogus'           --totally-bogus

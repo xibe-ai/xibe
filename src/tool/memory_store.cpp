@@ -31,6 +31,7 @@
 #include <limits>
 #include <random>
 #include <sstream>
+#include <stdexcept>
 #include <system_error>
 #include <unordered_map>
 #include <vector>
@@ -232,30 +233,24 @@ StoreLock& store() { static StoreLock f; return f; }
     return out;
 }
 
-// Polarity of a normalised text: the multiset of negation markers. Two texts
-// dedup only when these match, so "always build with -j12" never folds into
-// "never build with -j12" however close the Jaro score is.
-[[nodiscard]] std::vector<std::string> negation_tokens(std::string_view norm) {
-    static constexpr std::string_view kNeg[] = {
-        "not", "never", "no", "don't", "dont", "avoid", "stop",
-        "doesn't", "isn't", "can't", "cannot", "won't", "shouldn't"};
-    std::vector<std::string> out;
-    std::string tok;
-    auto flush = [&] {
-        while (!tok.empty() && std::ispunct(static_cast<unsigned char>(tok.back()))
-               && tok.back() != '\'')
-            tok.pop_back();
-        for (auto n : kNeg) if (tok == n) { out.push_back(tok); break; }
-        tok.clear();
+// Do two normalised texts say the same thing? Only when every word matches,
+// articles and punctuation after a word aside. One different word (a port, a
+// name, "never") is a different fact: a similarity score can't tell a
+// restatement from a correction, and folding a correction loses it.
+[[nodiscard]] bool same_fact(std::string_view a, std::string_view b) {
+    auto words = [](std::string_view s) {
+        std::vector<std::string_view> out;
+        while (!s.empty()) {
+            const auto sp = s.find(' ');
+            auto w = s.substr(0, sp);
+            s = sp == std::string_view::npos ? std::string_view{} : s.substr(sp + 1);
+            while (!w.empty() && std::string_view{".,!?;:"}.contains(w.back()))
+                w.remove_suffix(1);
+            if (!w.empty() && w != "a" && w != "an" && w != "the") out.push_back(w);
+        }
+        return out;
     };
-    for (char c : norm) {
-        if (c == ' ') flush(); else tok.push_back(c);
-    }
-    flush();
-    // "do not" and "don't" are the same marker.
-    for (auto& t : out) if (t == "don't" || t == "dont") t = "not";
-    std::ranges::sort(out);
-    return out;
+    return a == b || words(a) == words(b);
 }
 
 [[nodiscard]] std::string ascii_lower(std::string_view s) {
@@ -265,7 +260,8 @@ StoreLock& store() { static StoreLock f; return f; }
 }
 
 // Cheap similarity: prefix-bounded Jaro for short strings. Returns a
-// score in [0, 1]; we treat ≥ 0.92 as "same fact, different wording".
+// score in [0, 1]; ≥ 0.92 is close enough to ask whether the new fact was
+// meant to replace the old one. It never decides that by itself.
 // We don't pull in Jaro-Winkler because the prefix bias would make
 // "build with cmake" and "build with cargo" score >0.95 — they share a
 // common prefix but mean different things. Plain Jaro is enough
@@ -338,15 +334,54 @@ StoreLock& store() { static StoreLock f; return f; }
     return out;
 }
 
+// The user's own file may be a link into a dotfiles repo: write through it.
+// A project's file comes with the repo, so a link there is never followed to
+// wherever it points.
+[[nodiscard]] bool follows_link(const fs::path& p) {
+    return p == path_for(Scope::User);
+}
+
+[[nodiscard]] std::string write_file(const fs::path& p, const std::string& bytes) {
+    if (persistence::detail::write_in_section(p.string(), bytes,
+            {.durability = persistence::Durability::Durable, .mode = 0600,
+             .follow_link = follows_link(p)}))
+        return {};
+    return "could not write " + p.string();
+}
+
 // Rewrite the file atomically (temp + fsync + rename). Empty on success.
+//
+// `recs` is the file's records in file order, some dropped or changed, new
+// ones at the end. Everything else in the file is kept: a line this build
+// can't read (a newer xibe's scope, a hand edit) stays where it was, an
+// unchanged record keeps its exact bytes, and a changed one keeps the fields
+// this build doesn't know.
 [[nodiscard]] std::string write_records(const fs::path& p,
                                         const std::vector<Record>& recs) {
     std::string out;
-    for (const auto& r : recs) { out += serialise_record(r); out += '\n'; }
-    if (persistence::detail::write_in_section(p.string(), out,
-            {.durability = persistence::Durability::Durable, .mode = 0600}))
-        return {};
-    return "could not write " + p.string();
+    auto next = recs.begin();
+    std::ifstream f(p, std::ios::binary);
+    for (std::string line; std::getline(f, line);) {
+        const auto had = parse_record_line(line);
+        if (!had) {
+            if (!trim(line).empty()) { out += line; out += '\n'; }
+            continue;
+        }
+        if (next == recs.end() || next->id != had->id) continue;   // dropped
+        const std::string now = serialise_record(*next++);
+        if (now == serialise_record(*had)) {
+            out += line;
+        } else {
+            json j = json::parse(line);   // parsed just above
+            for (const char* k : {"pinned", "hits", "tags"}) j.erase(k);
+            j.update(json::parse(now));
+            out += j.dump();
+        }
+        out += '\n';
+    }
+    f.close();
+    for (; next != recs.end(); ++next) { out += serialise_record(*next); out += '\n'; }
+    return write_file(p, out);
 }
 
 // Append one record in ONE write(2) with O_APPEND, so two xibe processes
@@ -354,6 +389,12 @@ StoreLock& store() { static StoreLock f; return f; }
 [[nodiscard]] std::string append_line(const fs::path& p, std::string_view line) {
     std::string rec{line};
     rec += '\n';
+    // A hand-edited file may not end in a newline. Appending straight onto
+    // its last record would make one unreadable line out of two facts.
+    if (std::ifstream f(p, std::ios::binary | std::ios::ate); f && f.tellg() > 0) {
+        f.seekg(-1, std::ios::end);
+        if (f.get() != '\n') rec.insert(rec.begin(), '\n');
+    }
     if (persistence::detail::append_in_section(p.string(), rec,
                                                persistence::Durability::Durable, 0600))
         return {};
@@ -644,106 +685,91 @@ AppendResult append_locked(Files&, Scope actual_scope, std::string body,
         return persistence::FileLocks{std::move(files)};
     }();
     auto existing = read_records(p);
+    auto add_note = [&res](const std::string& s) {
+        if (!res.note.empty()) res.note += "; ";
+        res.note += s;
+    };
+
+    // ── Supersede pass ───────────────────────────────────────────────
+    // Take the named predecessor out FIRST. A correction reads almost like
+    // the fact it corrects, so looking for duplicates with the old record
+    // still there matched the two, and then dropped both.
+    const std::string sup = trim(opts.supersedes_id);
+    const bool sup_hit = !sup.empty()
+        && std::erase_if(existing, [&](const Record& r) { return r.id == sup; }) > 0;
+    // Runs once the new text is safely on disk: the id might live in the
+    // OTHER scope (keeps the semantics the same whichever scope the model
+    // thought it was editing), and a missing id is noted, not fatal.
+    auto finish_supersede = [&] {
+        if (sup.empty()) return;
+        bool hit = sup_hit;
+        if (!hit) {
+            const Scope other = actual_scope == Scope::User ? Scope::Project : Scope::User;
+            if (const auto op = path_for(other); !op.empty()) {
+                auto recs = read_records(op);
+                if (std::erase_if(recs, [&](const Record& r) { return r.id == sup; }) > 0) {
+                    if (const auto e = write_records(op, recs); !e.empty()) {
+                        add_note("the old record " + sup + " is still there: " + e);
+                        return;
+                    }
+                    bump_cache(other);
+                    hit = true;
+                }
+            }
+        }
+        add_note(hit ? "superseded " + sup
+                     : "supersede id " + sup + " not found (the fact is still saved)");
+    };
 
     // ── Dedup pass ───────────────────────────────────────────────────
-    // Walk existing records looking for one whose normalised text is
-    // a near-match for the incoming body. On hit: refresh ts, bump
-    // hits, merge pin ("once pinned, stays pinned"), union tags.
+    // A record that already says this: take the new wording, refresh ts,
+    // bump hits, merge pin ("once pinned, stays pinned"), union tags.
     // No new id is allocated; the existing record's id is returned
-    // and `deduped` flags the dedup for the caller.
+    // and `deduped` flags the dedup for the caller. One that is only close
+    // is kept as well, and named in the note so the model can replace it.
+    const Record* similar = nullptr;
+    double similar_score = 0.92;
     if (!opts.no_dedup) {
         const auto needle = normalise_for_dedup(body);
-        const auto needle_neg = negation_tokens(needle);
         for (auto& rec : existing) {
             if (rec.scope != actual_scope) continue;
             const auto hay = normalise_for_dedup(rec.text);
-            if (negation_tokens(hay) != needle_neg) continue;
-            if (hay == needle
-                || jaro_similarity(hay, needle) >= 0.92) {
-                rec.ts = now_unix();
-                if (rec.hits < std::numeric_limits<std::int32_t>::max())
-                    ++rec.hits;
-                if (opts.pinned) rec.pinned = true;
-                if (!tags_norm.empty()) {
-                    auto merged = rec.tags;
-                    merged.insert(merged.end(),
-                                  tags_norm.begin(), tags_norm.end());
-                    rec.tags = normalise_tags(merged);
+            if (!same_fact(hay, needle)) {
+                if (const double s = jaro_similarity(hay, needle); s >= similar_score) {
+                    similar = &rec;
+                    similar_score = s;
                 }
-                // Supersede during dedup: rare but possible (a model
-                // both restates and tries to drop a prior version).
-                // Apply the supersede in the same rewrite below.
-                std::string sup = trim(opts.supersedes_id);
-                std::size_t sup_dropped = 0;
-                if (!sup.empty()) {
-                    auto before = existing.size();
-                    existing.erase(
-                        std::remove_if(existing.begin(), existing.end(),
-                            [&](const Record& r){ return r.id == sup; }),
-                        existing.end());
-                    sup_dropped = before - existing.size();
-                }
-                std::string err = write_records(p, existing);
-                if (!err.empty()) {
-                    res.error = "remember: " + err;
-                    return res;
-                }
-                res.id = rec.id;
-                res.deduped = true;
-                std::string add = "deduped: refreshed existing record (hits="
-                                + std::to_string(rec.hits) + ")";
-                if (!sup.empty()) {
-                    add += sup_dropped
-                        ? "; superseded " + sup
-                        : "; supersede id " + sup + " not found";
-                }
-                if (res.note.empty()) res.note = std::move(add);
-                else { res.note += "; "; res.note += add; }
-                bump_cache(actual_scope);
+                continue;
+            }
+            rec.text = body;
+            rec.ts = now_unix();
+            if (rec.hits < std::numeric_limits<std::int32_t>::max())
+                ++rec.hits;
+            if (opts.pinned) rec.pinned = true;
+            if (!tags_norm.empty()) {
+                auto merged = rec.tags;
+                merged.insert(merged.end(), tags_norm.begin(), tags_norm.end());
+                rec.tags = normalise_tags(merged);
+            }
+            std::string err = write_records(p, existing);
+            if (!err.empty()) {
+                res.error = "remember: " + err;
                 return res;
             }
+            res.id = rec.id;
+            res.deduped = true;
+            add_note("deduped: refreshed existing record (hits="
+                     + std::to_string(rec.hits) + ")");
+            finish_supersede();
+            bump_cache(actual_scope);
+            return res;
         }
     }
 
-    // ── Supersede pass ───────────────────────────────────────────────
-    // Drop the named predecessor (in either scope) inside the same
-    // rewrite that adds the new record. A missing id is non-fatal —
-    // we just note it. This is the atomic edit-an-existing-fact path.
-    std::string sup = trim(opts.supersedes_id);
-    bool sup_hit = false;
-    if (!sup.empty()) {
-        auto before = existing.size();
-        existing.erase(
-            std::remove_if(existing.begin(), existing.end(),
-                [&](const Record& r){ return r.id == sup; }),
-            existing.end());
-        sup_hit = (existing.size() != before);
-        if (!sup_hit) {
-            // The id might live in the OTHER scope. Drop it there too
-            // — keeps the supersede semantics consistent regardless of
-            // which scope the model thought it was editing.
-            Scope other = (actual_scope == Scope::User) ? Scope::Project : Scope::User;
-            auto op = path_for(other);
-            if (!op.empty()) {
-                auto other_recs = read_records(op);
-                auto ob = other_recs.size();
-                other_recs.erase(
-                    std::remove_if(other_recs.begin(), other_recs.end(),
-                        [&](const Record& r){ return r.id == sup; }),
-                    other_recs.end());
-                if (other_recs.size() != ob) {
-                    (void)write_records(op, other_recs);
-                    bump_cache(other);
-                    sup_hit = true;
-                }
-            }
-        }
-        std::string add = sup_hit
-            ? "superseded " + sup
-            : "supersede id " + sup + " not found (new record still written)";
-        if (res.note.empty()) res.note = std::move(add);
-        else { res.note += "; "; res.note += add; }
-    }
+    // Read now: the rollover below may move or drop the record.
+    const std::string similar_note = !similar ? std::string{}
+        : "close to [" + similar->id + "] \"" + similar->text
+          + "\", which is kept too; if this replaces it, forget that id";
 
     // ── Build the new record ─────────────────────────────────────────
     Record r;
@@ -806,6 +832,8 @@ AppendResult append_locked(Files&, Scope actual_scope, std::string body,
         return res;
     }
     res.id = r.id;
+    finish_supersede();
+    if (!similar_note.empty()) add_note(similar_note);
     bump_cache(actual_scope);
     return res;
 }
@@ -902,7 +930,10 @@ std::size_t remove_where(Files&, Pred pred,
         const std::size_t before = recs.size();
         std::erase_if(recs, pred);
         if (recs.size() != before) {
-            (void)write_records(p, recs);
+            // Never report a fact as forgotten that is still on disk. The
+            // tool layer turns this into the call's error.
+            if (const auto err = write_records(p, recs); !err.empty())
+                throw std::runtime_error(err);
             removed += before - recs.size();
             bump_cache(s);
         }
@@ -1004,12 +1035,13 @@ std::optional<std::size_t> wipe(const locks::below_memory_store& cap, Scope s) {
     if (p.empty()) return std::nullopt;
     // Truncate (write empty) rather than fs::remove — keeps the path
     // valid for subsequent append calls without re-running
-    // create_directories. write_records on an empty vector writes a
-    // zero-byte file, which read_records / load_all both handle.
+    // create_directories. A zero-byte file is one read_records / load_all
+    // both handle. Not write_records: a wipe takes the lines it can't read too.
     const std::size_t n = store().with(cap, [](Files&, std::string path) {
         const persistence::FileLocks xlock({fs::path{path}});
         const std::size_t count = read_records(path).size();
-        (void)write_records(path, {});
+        if (const auto err = write_file(path, {}); !err.empty())
+            throw std::runtime_error(err);
         return count;
     }, p.string());
     bump_cache(s);

@@ -11,7 +11,7 @@
 namespace xibe::ui {
 
 maya::Element git_review_card(const std::string& command,
-                              const std::vector<std::string>& paths) {
+                              const std::vector<std::string>& paths, bool compact) {
     maya::Permission::Config cfg;
     cfg.tool_name = "shell";
     cfg.verb = "created files in a git directory";
@@ -19,7 +19,9 @@ maya::Element git_review_card(const std::string& command,
     for (const auto& p : paths) desc += "+ " + p + "\n";
     if (!desc.empty()) desc.pop_back();
     cfg.description = std::move(desc);
-    cfg.note = "git runs these outside the sandbox; the agent waits for your answer. "
+    cfg.compact = compact;
+    cfg.note = compact ? "n deletes them, y keeps them"
+             : "git runs these outside the sandbox; the agent waits for your answer. "
                "n (or Esc) deletes them and tells the agent, y keeps them.";
     return maya::Permission{std::move(cfg)}.build();
 }

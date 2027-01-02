@@ -73,7 +73,7 @@ So:
 | **Structure** (height, width, what content exists) | Nothing. The tree was built once and is never rebuilt. |
 
 **The theme is the only setting in the color column.** Every other knob
-in this pane — density, compact turns, prose width, tool output,
+in this pane — density, compact layout, prose width, tool output,
 thinking, timestamps — changes *structure*: how many rows an element
 occupies, or what content it contains. Those are decided at build time
 and frozen there.
@@ -137,7 +137,13 @@ freezing is forbidden (`INLINE_SCROLLBACK.md` §4).
 Two settings change how *tall* a rendered thing is, which is where the
 tearing risk concentrates:
 
-- **Compact turns** changes the inter-turn seam from 3 rows to 1.
+- **Compact layout** (`compact_turns`) changes the inter-turn seam from 3
+  rows to 1, and through `maya::look::dense()` drops the title row of a
+  prompt and the spare rows of tool cards, the composer and the status bar.
+  The flag is a bit of `look::shape_id()`, so a cached or frozen turn keeps
+  the layout it was built in. A terminal of 12 rows or fewer gets it whatever
+  the setting says (`ui_prefs::compact_layout`): in the roomy layout the
+  reply being written would scroll off while it still changes.
 - **Tool output** changes how many body lines a tool card shows.
 
 Frozen scrollback seals each element with an explicit row estimate:
@@ -409,7 +415,7 @@ See §6 for the browser's design.
 |---|---|---|
 | Density | compact 10 / normal 14 / roomy 20 / tall 28 | `panel_viewport_h()` ceiling |
 | Prose width | 0–200, 0 = no cap | Width cap on assistant body text |
-| Compact turns | on / off | Inter-turn seam, 3 rows → 1 |
+| Compact layout | on / off | Inter-turn seam, 3 rows → 1, and `maya::look::dense()` |
 
 **Density is a ceiling, not a height.** A tall setting on a 20-row
 terminal still yields what the terminal has; the pref can never push a

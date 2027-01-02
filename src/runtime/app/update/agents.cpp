@@ -55,7 +55,7 @@ Cmd agent_view_send(Model& m) {
     if (!running && !a->resumable)
         return set_status_toast(m, a->agent_type
             + " has finished \xc2\xb7 Esc, then ask xibe to follow up and it picks up where it left off");
-    reset_composer_draft(m.ui.composer);
+    clear_draft(m.ui.composer);   // the queue is the main thread's
     // Shown at once as queued under its transcript; the stream replaces it
     // with the real turn when the agent reads it.
     v->queued.push_back(text);
@@ -240,15 +240,20 @@ Cmd agents_update(Model& m, msg::AgentsMsg am) {
             m.ui.panel.close<pn::Agents>();
             if (m.ui.agent_view && m.ui.agent_view->id == e.id) return Cmd::none();
             // The main composer's draft waits for the way back out.
-            std::string main_draft = m.ui.agent_view ? std::move(m.ui.agent_view->main_draft)
-                                                     : std::move(m.ui.composer.text);
+            // So does the queue, which stays where it is: the turn behind this
+            // view still ends, and sends it.
+            auto& c = m.ui.composer;
+            if (!m.ui.agent_view) leave_queue_peek(c);
+            ComposerState::Snapshot main_draft = m.ui.agent_view
+                ? std::move(m.ui.agent_view->main_draft)
+                : ComposerState::Snapshot{std::move(c.text), c.cursor, std::move(c.attachments)};
             // Opened from inside another agent: Esc goes back to that one.
             std::vector<std::string> back;
             if (m.ui.agent_view) {
                 back = std::move(m.ui.agent_view->back);
                 back.push_back(m.ui.agent_view->id);
             }
-            reset_composer_draft(m.ui.composer);
+            clear_draft(c);
             Model::UI::AgentView v;
             v.id         = e.id;
             v.path       = pa::ancestors(m.d.agents, e.id);
@@ -276,7 +281,7 @@ Cmd agents_update(Model& m, msg::AgentsMsg am) {
                 auto& v = *m.ui.agent_view;
                 const std::string to = std::move(back.back());
                 back.pop_back();
-                reset_composer_draft(m.ui.composer);
+                clear_draft(m.ui.composer);
                 v.id   = to;
                 v.path = pa::ancestors(m.d.agents, to);
                 v.back = std::move(back);
@@ -287,11 +292,12 @@ Cmd agents_update(Model& m, msg::AgentsMsg am) {
                 v.scroll = {};
                 v.live = pa::find(m.d.agents, to)->state == pa::State::Running;
             } else {
-                std::string draft = std::move(m.ui.agent_view->main_draft);
+                auto draft = std::move(m.ui.agent_view->main_draft);
                 m.ui.agent_view.reset();
-                reset_composer_draft(m.ui.composer);
-                m.ui.composer.text   = std::move(draft);
-                m.ui.composer.cursor = static_cast<int>(m.ui.composer.text.size());
+                clear_draft(m.ui.composer);
+                m.ui.composer.text        = std::move(draft.text);
+                m.ui.composer.cursor      = draft.cursor;
+                m.ui.composer.attachments = std::move(draft.attachments);
                 // The window closes; the transcript under it never moved.
             }
             pn::Agents pane{};

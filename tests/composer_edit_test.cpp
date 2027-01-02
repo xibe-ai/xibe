@@ -196,8 +196,8 @@ TEST_CASE("composer_edit") {
               std::to_string(m.ui.composer.cursor));
     }
 
-    // ── Queue-peek reset: editing while peeking a queued slot must drop
-    //    the peek so submit doesn't delete the wrong queue entry. ───────
+    // ── Editing a queued message is still editing THAT message: Enter puts
+    //    it back in its place, and the draft it set aside returns. ───────
     {
         Model m;
         m.ui.composer.queued.push_back({"queued msg", {}});
@@ -205,11 +205,8 @@ TEST_CASE("composer_edit") {
         m.ui.composer.text = "queued msg";
         m.ui.composer.cursor = 10;
         m = step(std::move(m), ComposerCharInput{U'!'});
-        check_edit("typing while peeking returns the composer to Live",
-              m.ui.composer.is_live(),
-              m.ui.composer.queue_peek_index()
-                  ? "still peeking " + std::to_string(*m.ui.composer.queue_peek_index())
-                  : "history");
+        check_edit("typing while peeking keeps the peek",
+              m.ui.composer.queue_peek_index() == 0, "left it");
     }
 
     // ── Kill-to-end-of-line (Alt+K — reachable again after the Ctrl+K

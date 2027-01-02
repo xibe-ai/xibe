@@ -10,6 +10,7 @@
 namespace xibe::ui {
 
 [[nodiscard]] maya::Element git_review_card(const std::string& command,
-                                            const std::vector<std::string>& paths);
+                                            const std::vector<std::string>& paths,
+                                            bool compact);
 
 } // namespace xibe::ui

@@ -2999,6 +2999,7 @@ Cmd kick_pending_tools(Model& m) {
             cmds.push_back(detail::set_status_toast(m, why.empty() ? std::string{"a hook stopped the run"}
                                                            : "hook stopped the run: " + why,
                                             std::chrono::seconds{6}));
+            cmds.push_back(detail::recall_queue(m));
             return Cmd::batch(std::move(cmds));
         }
         if (has_results) {
@@ -3064,6 +3065,7 @@ Cmd kick_pending_tools(Model& m) {
                     note.text = std::move(brk->reason);
                     m.d.current.messages.push_back(std::move(note));
                     cmds.push_back(detail::save_current(m));
+                    cmds.push_back(detail::recall_queue(m));
                     return Cmd::batch(std::move(cmds));
                 }
             }

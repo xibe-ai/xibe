@@ -739,7 +739,8 @@ SpawnedAcpAgent spawn_acp_agent(const maya::unlocked&           cap,
                                 const std::vector<std::string>& argv,
                                 const acp::InitializeParams&    init,
                                 rpc::Dispatch                   dispatch,
-                                std::string&                    err) {
+                                std::string&                    err,
+                                std::stop_token                 stop) {
     if (argv.empty()) {
         err = "spawn_acp_agent: empty argv";
         return {};
@@ -782,7 +783,10 @@ SpawnedAcpAgent spawn_acp_agent(const maya::unlocked&           cap,
 
     // Negotiate. A handshake failure (incompatible version, agent died on
     // startup, malformed reply) is a spawn error, never a half-open peer.
-    auto r = out.connection->call<acp::to_agent::Initialize>(cap, init);
+    auto r = out.connection->call<acp::to_agent::Initialize>(cap, init,
+        // Ends with the turn. The limit is long because npx may still be
+        // installing the agent.
+        {.timeout = std::chrono::minutes{2}, .cancel = std::move(stop)});
     if (r) {
         try { (void)acp::negotiate_version(acp::kProtocolVersion, r->protocolVersion); }
         catch (const std::exception& e) { r = std::unexpected(acp::RpcError(acp::errc::InternalError, e.what())); }

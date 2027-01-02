@@ -32,6 +32,15 @@ std::string content_hash(std::string_view bytes) noexcept {
     return xibe::auth::sha256_hex(std::string{bytes});
 }
 
+std::string project_approval(std::string_view content_sha) {
+    if (content_sha.empty()) return {};
+    std::error_code ec;
+    // The directory every project dotfile is resolved against.
+    fs::path root = fs::canonical(fs::current_path(ec), ec);
+    if (ec) return {};   // fail closed: matches no stored approval
+    return content_hash(root.string() + '\0' + std::string{content_sha});
+}
+
 namespace {
 // The approvals file lives under the USER root — util::user_root()
 // (~/.xibe, or $XIBE_HOME when overridden) — never the project's, so a

@@ -79,6 +79,8 @@ struct ComposerCursorLeft {};
 struct ComposerCursorRight {};
 struct ComposerCursorHome {};
 struct ComposerCursorEnd {};
+// Up or down a line of a multi-line draft, keeping the column.
+struct ComposerCursorLine { int delta; };
 // The `/` menu over the composer. Move shifts the selection, Complete
 // writes the selected name into the text, Dismiss hides it for the token.
 struct ComposerSlashMove { int delta; };
@@ -435,6 +437,9 @@ enum class StopReason : std::uint8_t {
 struct StreamFinished {
     StopReason stop_reason = StopReason::Unspecified;
     StreamSeq  stream_seq  = 0;
+    // The server closed without its end marker, and isn't known to send one:
+    // either that is how it ends, or the reply was cut. The user is told.
+    bool       unmarked    = false;
 };
 
 // Stream-level failure. `message` is human-readable (used for both the
@@ -1629,6 +1634,8 @@ struct TerminalResized { int cols = 0; int rows = 0; };
 struct ToggleRetrievedExpanded { MessageId id; };
 struct Tick {};
 struct Quit {};
+// A signal, or the terminal went away: quit without asking, with this code.
+struct Terminated { int code = 0; };
 struct NoOp {};
 // User-triggered "drop the renderer's cell cache and repaint from
 // scratch". Bound to Ctrl-L (universal terminal redraw convention).
@@ -1642,6 +1649,10 @@ struct RedrawScreen {};
 // `m.s.status_until` had at schedule time; if the reducer has since
 // written a newer status, stamps won't match and this Msg is a no-op.
 struct ClearStatus { std::chrono::steady_clock::time_point stamp; };
+// A settings change is on screen but not on disk: why, for the user.
+struct SettingsNotSaved { std::string why; };
+// Has the typing paused, so the question on screen may take keys?
+struct PromptReady {};
 
 // ── Self-update ───────────────────────────────────────────
 // Background release check finished (worker thread → UI). Empty `latest`
@@ -1697,7 +1708,7 @@ using ComposerMsg = std::variant<
     ComposerCharInput, ComposerBackspace, ComposerDeleteForward, ComposerEnter, ComposerNewline,
     ComposerSubmit, ComposerToggleLoop,
     ComposerOpenEditor, ComposerEditorDone,
-    ComposerCursorLeft, ComposerCursorRight, ComposerCursorHome, ComposerCursorEnd,
+    ComposerCursorLeft, ComposerCursorRight, ComposerCursorHome, ComposerCursorEnd, ComposerCursorLine,
     ComposerSlashMove, ComposerSlashComplete, ComposerSlashDismiss, SlashPromptRendered,
     ComposerCursorWordLeft, ComposerCursorWordRight,
     ComposerKillToEndOfLine, ComposerKillToBeginningOfLine,
@@ -1886,7 +1897,7 @@ using MetaMsg = std::variant<
     ToggleRetrievedExpanded,
     TerminalFocus,
     TerminalResized,
-    Tick, Quit, NoOp, ClearStatus, RedrawScreen,
+    Tick, Quit, Terminated, NoOp, ClearStatus, SettingsNotSaved, PromptReady, RedrawScreen,
     UpdateCheckDone, UpdateProgress, UpdateApplied, GitSignalsRefreshed>;
 
 } // namespace msg

@@ -601,3 +601,19 @@ TEST_CASE("edit echo: a fuzzy or unknown match keeps the whole diff") {
     r.name = ToolName{"read"};
     CHECK(wire::wire_output(r) == r.output());
 }
+
+TEST_CASE("supersede: an id used twice never points at the wrong result") {
+    // Gateways mint "read:0" for the first call of every request. The older
+    // read was collapsed by that id, and the newest one went with it.
+    auto msgs = thread_of({
+        read_call("read:0", "/w/f.txt", "old body\n"),
+        read_call("read:0", "/w/f.txt", "new body\n"),
+        read_call("c3", "/w/g.txt", "first\n"),
+        read_call("c4", "/w/g.txt", "second\n"),
+    });
+    const auto s = wire::supersede_reads(msgs);
+    CHECK_FALSE(s.is_collapsed("read:0"));
+    CHECK_FALSE(s.is_stale("read:0"));
+    CHECK(s.is_collapsed("c3"));   // ids that are unique still work
+    CHECK_FALSE(s.is_collapsed("c4"));
+}

@@ -183,7 +183,20 @@ FileLocks::FileLocks(std::vector<fs::path> files) {
     }
 }
 
-bool write_atomic(Io, const fs::path& target, std::string_view bytes, WriteOptions o) {
+// By hand, not canonical(): a link whose target doesn't exist yet must resolve too. A loop
+// ends at the hop limit, and the write then fails on it.
+fs::path through_links(fs::path p) {
+    std::error_code ec;
+    for (int hop = 0; hop < 40 && fs::is_symlink(fs::symlink_status(p, ec)); ++hop) {
+        const fs::path to = fs::read_symlink(p, ec);
+        if (ec) break;
+        p = p.parent_path() / to;   // an absolute `to` replaces the whole path
+    }
+    return p;
+}
+
+bool write_atomic(Io, const fs::path& path, std::string_view bytes, WriteOptions o) {
+    const fs::path target = o.follow_link ? through_links(path) : path;
     std::error_code ec;
     if (const auto dir = target.parent_path(); !dir.empty()) fs::create_directories(dir, ec);
 

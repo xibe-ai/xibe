@@ -43,6 +43,8 @@ shape-fill-cards|--kind typical bash edit grep
 shape-fill-run|--run
 shape-fill-reasoning|--reasoning
 run|--run
+dense-stroke-run|--run
+dense-fill-run|--run
 shape-fill-panels|--all-panels
 activity|--activity
 '
@@ -53,6 +55,9 @@ echo "$cases" | while IFS='|' read -r name args; do
     [ -z "$name" ] && continue
     if [ "$name" = native ]; then
         THEME=native "$gallery" $args >"$tmp" 2>&1
+    elif [ "${name#dense-}" != "$name" ]; then
+        shape=${name#dense-}; shape=${shape%%-*}
+        DENSE=1 SHAPE="$shape" "$gallery" $args >"$tmp" 2>&1
     elif [ "${name#shape-}" != "$name" ]; then
         shape=${name#shape-}; shape=${shape%%-*}
         SHAPE="$shape" "$gallery" $args >"$tmp" 2>&1

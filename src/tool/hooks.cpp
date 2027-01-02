@@ -192,6 +192,7 @@ struct HooksSet {
     std::error_code ec;
     if (!global.empty() && fs::equivalent(project, global, ec)) return s;
     s.project = load_one(project);
+    s.project.hash = scope::project_approval(s.project.hash);   // approved per project
     return s;
 }
 

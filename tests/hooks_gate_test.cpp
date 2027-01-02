@@ -11,6 +11,7 @@
 #include "xibe/tool/hooks.hpp"
 #include "xibe/tool/util/sandbox.hpp"
 #include "xibe/auth/auth.hpp"
+#include "xibe/scope/scope.hpp"   // project_approval
 
 #include "agtest.hpp"
 
@@ -69,7 +70,7 @@ void approve_current(const fs::path& hooks_file, const fs::path& home) {
     auto abs = fs::weakly_canonical(hooks_file, ec);
     nlohmann::json j = nlohmann::json::object();
     j[(ec ? fs::absolute(hooks_file, ec) : abs).string()] =
-        xibe::auth::sha256_hex(raw);
+        xibe::scope::project_approval(xibe::auth::sha256_hex(raw));
     write_file(home / ".xibe" / "hooks_approved.json", j.dump(2));
 }
 
@@ -207,7 +208,12 @@ void oversized_file_is_reported(const fs::path& sandbox) {
 // Approve exactly these files' current bytes (legacy {path: hash} store).
 void approve_files(std::initializer_list<fs::path> files, const fs::path& home) {
     nlohmann::json j = nlohmann::json::object();
-    for (const auto& f : files) j[f.string()] = xibe::auth::sha256_hex(read_all(f));
+    for (const auto& f : files) {
+        const auto sha = xibe::auth::sha256_hex(read_all(f));
+        // A project's approval is for that project; the user's own file has none.
+        const bool global = f.string().starts_with(home.string());
+        j[f.string()] = global ? sha : xibe::scope::project_approval(sha);
+    }
     write_file(home / ".xibe" / "hooks_approved.json", j.dump(2));
 }
 

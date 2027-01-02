@@ -249,6 +249,37 @@ TEST_CASE("test_sse_text_stream") {
             CHECK(f->stop_reason == StopReason::EndTurn);
 }
 
+TEST_CASE("test_sse_answer_that_opens_with_a_fence") {
+    // A lone ``` is held as a possible tool call. When it was code after all,
+    // the fence was gone and the closing one opened a block of its own.
+    auto said = [](std::vector<std::string> deltas) {
+        std::string sse;
+        for (const auto& d : deltas)
+            sse += "data: " + nlohmann::json{{"choices", {{{"delta", {{"content", d}}}}}}}.dump() + "\n\n";
+        sse += "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+        return oai::parse_sse_for_test(sse, {"read", "shell"});
+    };
+    CHECK(joined_text(said({"```", "python", "\n", "x = 1\n", "```"})) == "```python\nx = 1\n```");
+    CHECK(joined_text(said({"```", "json", "\n", "{\"a\": 1}\n", "```", "\nthat is all"}))
+          == "```json\n{\"a\": 1}\n```\nthat is all");
+    CHECK(joined_text(said({"```json\n{\"a\": 1}\n```"})) == "```json\n{\"a\": 1}\n```");
+    // A call in a fence is still a call, and its wrapper is not text.
+    const auto call = said({"```json\n", "{\"name\":\"read\",\"arguments\":{\"path\":\"a\"}}", "\n```"});
+    CHECK(count_leaf<StreamToolUseStart>(call) == 1);
+    CHECK(joined_text(call).empty());
+}
+
+TEST_CASE("test_sse_tool_arguments_as_an_object") {
+    const auto msgs = oai::parse_sse_for_test(
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":"
+        "{\"name\":\"read\",\"arguments\":{\"path\":\"a.txt\"}}}]}}]}\n\n"
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n");
+    std::string args;
+    for (const auto& m : msgs)
+        if (const auto* d = get_leaf<StreamToolUseDelta>(m)) args += d->partial_json;
+    CHECK(args == "{\"path\":\"a.txt\"}");
+}
+
 TEST_CASE("test_sse_reasoning_stream") {
     // Reasoning-capable models on the Chat wire stream chain-of-thought in a
     // field PARALLEL to content: DeepSeek uses reasoning_content; some proxies
@@ -1034,7 +1065,7 @@ TEST_CASE("test_sse_two_leaked_calls_unique_ids") {
     auto msgs = oai::parse_sse_for_test(sse, {"echo"});
     for (const auto& m : msgs)
         if (const auto* s = get_leaf<StreamToolUseStart>(m))
-            CHECK(s->id.value == "call_salvaged_0");
+            CHECK(s->id.value.starts_with("call_salvaged_0_"));
 }
 
 TEST_CASE("endpoints are a projection of the provider registry (SSOT)") {

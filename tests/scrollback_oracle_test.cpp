@@ -1275,7 +1275,7 @@ static bool knob_rebuild(Ctx& cx) {
     return false;
 }
 
-static int run_shape(int W, int H) {
+static int run_shape(int W, int H, bool dense = false, const char* shape = "") {
     int master = -1, slave = -1;
     if (openpty(&master, &slave, nullptr, nullptr, nullptr) != 0) {
         std::fprintf(err, "openpty failed\n"); return 2;
@@ -1288,7 +1288,7 @@ static int run_shape(int W, int H) {
     close(slave);
     fcntl(master, F_SETFL, fcntl(master, F_GETFL, 0) | O_NONBLOCK);
 
-    std::fprintf(err, "=== shape %dx%d ===\n", W, H);
+    std::fprintf(err, "=== shape %dx%d%s%s ===\n", W, H, dense ? " compact " : "", shape);
 
     // Host split: maya::detail::Runtime + RunConfig became maya::Screen +
     // maya::Options. The oracle drives the DEVICE directly (inline row
@@ -1308,6 +1308,8 @@ static int run_shape(int W, int H) {
 
     Model m;
     m.d.current.id = xibe::ThreadId{"oracle"};
+    m.d.ui().compact_turns = dense;
+    m.d.ui().shape = shape;
     m.d.available_models.push_back({});
     m.d.available_models.back().id = xibe::ModelId{"claude-opus-4-1"};
     xibe::app::detail::clear_frozen(m);
@@ -1398,6 +1400,10 @@ int main() {
         }
         if (run_shape(s[0], s[1]) == 2) return 2;
     }
+    // The compact layout changes row heights, so it gets its own pass.
+    if (!only)
+        for (const char* shape : {"stroke", "fill"})
+            if (run_shape(60, 18, true, shape) == 2) return 2;
     if (g_failures == 0)
         std::fprintf(err, "PASS: append-only oracle + markers + chrome intact "
                           "(%lu benign gate self-heal/s, all shapes)%s\n",

@@ -14,10 +14,12 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <charconv>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <optional>
@@ -333,9 +335,18 @@ int run(const maya::unlocked& cap, const Options& o) {
     } else if (structured || r.ok() || !r.text.empty()) {
         // Partial text still goes to stdout on failure; the exit code says
         // it isn't a finished answer.
-        std::fputs(body.c_str(), stdout);
+        errno = 0;
+        std::fwrite(body.data(), 1, body.size(), stdout);
         if (!body.empty() && body.back() != '\n') std::fputc('\n', stdout);
-        std::fflush(stdout);
+        // A full disk shows up here, or on an earlier stream-json line: the
+        // caller must not read "success" off an answer it never got. A reader
+        // that closed the pipe early (`| head`) needs no message.
+        if (std::fflush(stdout) != 0 || std::ferror(stdout)) {
+            if (errno != EPIPE)
+                std::fprintf(stderr, "xibe run: can't write the answer to stdout: %s\n",
+                             errno ? std::strerror(errno) : "write error");
+            return code == 0 ? 1 : code;
+        }
     }
 
     if (!r.ok())

@@ -14,6 +14,8 @@
 #include "xibe/util/lock_levels.hpp"
 #include "xibe/util/home_dir.hpp"
 #include "xibe/util/user_root.hpp"
+#include "xibe/util/logx.hpp"
+#include "xibe/util/json_get.hpp"
 #include "xibe/util/url.hpp"
 
 #include <maya/runtime.hpp>
@@ -316,19 +318,21 @@ json to_json(const StoredToken& t) {
         {"refresh_token", t.refresh_token},
         {"issuer",        t.issuer},
         {"resource",      t.resource},
+        {"endpoint",      t.endpoint},
         {"client_id",     t.client_id},
         {"expires_at_ms", t.expires_at_ms},
     };
 }
 StoredToken from_json(const json& j) {
     StoredToken t;
-    t.access_token  = j.value("access_token", std::string{});
-    t.token_type    = j.value("token_type", std::string{"Bearer"});
-    t.refresh_token = j.value("refresh_token", std::string{});
-    t.issuer        = j.value("issuer", std::string{});
-    t.resource      = j.value("resource", std::string{});
-    t.client_id     = j.value("client_id", std::string{});
-    t.expires_at_ms = j.value("expires_at_ms", (std::int64_t)0);
+    t.access_token  = ::xibe::util::json_or(j, "access_token", std::string{});
+    t.token_type    = ::xibe::util::json_or(j, "token_type", std::string{"Bearer"});
+    t.refresh_token = ::xibe::util::json_or(j, "refresh_token", std::string{});
+    t.issuer        = ::xibe::util::json_or(j, "issuer", std::string{});
+    t.resource      = ::xibe::util::json_or(j, "resource", std::string{});
+    t.endpoint      = ::xibe::util::json_or(j, "endpoint", std::string{});
+    t.client_id     = ::xibe::util::json_or(j, "client_id", std::string{});
+    t.expires_at_ms = ::xibe::util::json_or(j, "expires_at_ms", (std::int64_t)0);
     return t;
 }
 
@@ -534,6 +538,7 @@ LoginResult login(Io io, const std::string& server_name, const std::string& endp
     if (at.refresh_token) st.refresh_token = *at.refresh_token;
     st.issuer    = issuer;
     st.resource  = resource;
+    st.endpoint  = endpoint_url;
     st.client_id = client.client_id;
     st.expires_at_ms = at.expires_in ? now_ms_impl() + *at.expires_in * 1000 : 0;
 
@@ -544,12 +549,31 @@ LoginResult login(Io io, const std::string& server_name, const std::string& endp
 }
 
 namespace {
+bool same_origin(const std::string& a, const std::string& b) {
+    const Url x = split_url(a), y = split_url(b);
+    auto port = [](const Url& u) { return u.port ? int(u.port) : u.tls ? 443 : 80; };
+    auto lower = [](std::string s) {
+        for (char& c : s) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
+        return s;
+    };
+    return x.ok && y.ok && x.tls == y.tls && port(x) == port(y) && lower(x.host) == lower(y.host);
+}
+
 // The refresh itself, inside the token file's section: re-read first, so a
 // token another process just refreshed (and rotated) is used, not replaced.
 std::optional<std::string> bearer_for_locked(const maya::held<locks::auth_refresh>& cap,
-                                             const std::string& server_name) {
+                                             const std::string& server_name,
+                                             const std::string& url) {
     auto tok = load_token(server_name);
     if (!tok) return std::nullopt;
+    // Tokens are stored by server name, and a project's mcp.json can reuse
+    // the name of one of the user's servers with a URL of its own.
+    if (!same_origin(url, tok->endpoint.empty() ? tok->resource : tok->endpoint)) {
+        AGT_LOG(Mcp, Warn, "oauth.token_withheld",
+                "server={} url={} (signed in at {})", server_name, url,
+                tok->endpoint.empty() ? tok->resource : tok->endpoint);
+        return std::nullopt;
+    }
     if (tok->expired()) {
         tok = persistence::with_shared_file(cap, persistence::cred_lane(token_path(server_name)), token_path(server_name),
             [](const maya::held<locks::cred_file>&, persistence::Held,
@@ -568,17 +592,17 @@ std::optional<std::string> bearer_for_locked(const maya::held<locks::auth_refres
 }  // namespace
 
 std::optional<std::string> bearer_for(const locks::below_auth_refresh& cap,
-                                      const std::string& server_name) {
+                                      const std::string& server_name, const std::string& url) {
     // One refresh at a time: two callers seeing the same expired token would
     // both refresh, and a server that rotates refresh tokens rejects the
     // second. A guarded<bool> is just the lock; the work runs inside it.
     static maya::guarded<bool, locks::auth_refresh> lane;
     return lane.with(cap,
-        [](const maya::held<locks::auth_refresh>& h, bool&, std::string name)
+        [](const maya::held<locks::auth_refresh>& h, bool&, std::string name, std::string to)
             -> std::optional<std::string> {
-            return bearer_for_locked(h, name);
+            return bearer_for_locked(h, name, to);
         },
-        server_name);
+        server_name, url);
 }
 
 
@@ -630,14 +654,14 @@ std::string endpoint_of(const json& servers, const std::string& name) {
     if (!servers.contains(name)) return {};
     const json& s = servers[name];
     if (!s.is_object()) return {};
-    return s.value("url", std::string{});
+    return ::xibe::util::json_or(s, "url", std::string{});
 }
 
 // Resolve a pre-registered / CIMD client_id for the server, if any: the
 // server's "client_id" field in mcp.json, else $XIBE_MCP_CLIENT_ID.
 std::string client_id_of(const json& servers, const std::string& name) {
     if (servers.contains(name) && servers[name].is_object()) {
-        std::string cid = servers[name].value("client_id", std::string{});
+        std::string cid = ::xibe::util::json_or(servers[name], "client_id", std::string{});
         if (!cid.empty()) return cid;
     }
     if (const char* env = std::getenv("XIBE_MCP_CLIENT_ID"); env && env[0]) return env;
@@ -693,13 +717,13 @@ int cmd_mcp_status() {
     for (auto it = servers.begin(); it != servers.end(); ++it) {
         const std::string& name = it.key();
         const auto& spec = it.value();
-        const std::string url = spec.is_object() ? spec.value("url", std::string{}) : std::string{};
-        const std::string type = spec.is_object() ? spec.value("type", std::string{}) : std::string{};
+        const std::string url = spec.is_object() ? ::xibe::util::json_or(spec, "url", std::string{}) : std::string{};
+        const std::string type = spec.is_object() ? ::xibe::util::json_or(spec, "type", std::string{}) : std::string{};
         const char* kind = (!url.empty() || type == "http" || type == "streamable-http")
             ? "http" : type == "sse" ? "sse" : "stdio";
-        const bool disabled = spec.is_object() && spec.value("disabled", false);
-        const bool trusted = spec.is_object() && spec.value("trustAnnotations", false);
-        const int timeout = spec.is_object() ? spec.value("timeoutMs", 60'000) : 60'000;
+        const bool disabled = spec.is_object() && ::xibe::util::json_or(spec, "disabled", false);
+        const bool trusted = spec.is_object() && ::xibe::util::json_or(spec, "trustAnnotations", false);
+        const int timeout = spec.is_object() ? ::xibe::util::json_or(spec, "timeoutMs", 60'000) : 60'000;
         std::size_t pinned = 0;
         if (spec.is_object()) {
             if (auto tools = spec.find("tools"); tools != spec.end() && tools->is_object()) {

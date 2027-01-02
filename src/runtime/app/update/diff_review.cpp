@@ -44,7 +44,12 @@ Cmd diff_review_update(Model& m, msg::DiffReviewMsg dm) {
             if (hk.status != Hunk::Status::Rejected) { all_reject = false; break; }
         if (all_reject && fc.original_contents.empty() && !fc.new_contents.empty())
             return Cmd(WriteFile{fc.path, {}, /*remove=*/true});
-        return Cmd(WriteFile{fc.path, diff::apply_accepted(fc)});
+        // apply_accepted() leaves out whatever isn't accepted, and an
+        // undecided hunk is one the user kept.
+        FileChange kept = fc;
+        for (auto& hk : kept.hunks)
+            if (hk.status == Hunk::Status::Pending) hk.status = Hunk::Status::Accepted;
+        return Cmd(WriteFile{fc.path, diff::apply_accepted(kept)});
     };
     // Advance the cursor to the next still-PENDING hunk in the current file so
     // a decision flows the reviewer forward (like accepting a git add -p). If

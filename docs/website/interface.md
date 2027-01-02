@@ -120,7 +120,7 @@ Text is shown [at a steady pace](clip:smooth-streaming), so a reply that arrives
 | Density | [compact](clip:density-compact) (10 rows) / normal (14) / roomy (20) / [tall](clip:density-tall) (28): how tall panels get |
 | Shape | [stroke](clip:shape-stroke) / [fill](clip:shape-fill): lines or filled panels ([below](#shape)) |
 | [Prose width](clip:prose-width) | 0–200 columns (0 = no cap) |
-| [Compact turns](clip:compact-turns) | on / off |
+| [Compact layout](clip:compact-turns) | on / off: the same chat in fewer rows (no title row on your prompts, no spare rows in cards, the composer and the status bar). A terminal of 12 rows or fewer always uses it |
 | Thread preview | [on](clip:thread-list) / [off](clip:thread-preview-off): the card above the [[Ctrl+J]] list showing the highlighted thread |
 | Codex & Claude sessions | on / off: list [those sessions](/docs/switching) in [[Ctrl+J]] |
 | Motion | [full](clip:smooth-streaming) / reduced / [off](clip:motion-off) |
@@ -135,7 +135,7 @@ When Colors or Background is `auto`, the form shows what was detected, so you ca
 
 The theme browser previews live: moving through the list restyles the transcript, [[Enter]] keeps the theme, [[Esc]] goes back to the one you started with. Typing filters by fuzzy match: `gvd` finds Gruvbox Dark.
 
-Colour changes repaint everything. **Layout** changes (density, shape, prose width, compact turns) only apply to new output, because rows already in your scrollback belong to the terminal.
+Colour changes repaint everything. **Layout** changes (density, shape, prose width, compact layout) only apply to new output, because rows already in your scrollback belong to the terminal.
 
 ### Shape
 

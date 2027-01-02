@@ -191,6 +191,8 @@ struct Report {
 //   xibe config          every concern, one line each
 //   xibe config mcp      one ladder, including what is NOT read
 //   xibe config env      the model
-int cmd_config(std::span<const std::string> argv);
+//
+// `settings_problem` is persistence::settings_problem(), for `config doctor`.
+int cmd_config(std::span<const std::string> argv, const std::string& settings_problem);
 
 }  // namespace xibe::config

@@ -25,9 +25,10 @@
 #if MAYA_OS_LINUX
 #  include <pthread.h>
 #  include <sched.h>
-#endif
-#if MAYA_OS_POSIX
 #  include <sys/resource.h>
+#elif MAYA_OS_APPLE
+#  include <pthread.h>
+#  include <pthread/qos.h>
 #endif
 
 namespace xibe {
@@ -323,7 +324,7 @@ void build_git_signals(std::stop_token stop = {}) {
     // One walk of the sandbox root for both calls below, not one each.
     tools::util::handoff::TrustedSnapshot walked;
     if (tools::util::sandbox::is_active())
-        walked = tools::util::handoff::snapshot_trusted(box.empty() ? root.string() : box);
+        walked = tools::util::handoff::snapshot_trusted(box.empty() ? root.string() : box, stop);
     if (stop.stop_requested()) return;
     std::unordered_map<std::string, GitTag> tags;
 
@@ -435,18 +436,22 @@ void prewarm_workspace_files(std::stop_token stop, std::size_t cap) {
     // for the rest of the session.
     struct Release { ~Release() { files_building().lower(); } } release;
 
-    // Speculative: the `@` picker may never open, so this must lose every
-    // race against real work (see the header).
-    deprioritize_prewarm_thread();
     // Git signals first (fast, ~two git invocations) so the file list is
     // already git-aware the instant it publishes — a blank `@` leads with
-    // your dirty files from the very first open.
+    // your dirty files from the very first open. At normal priority: it
+    // spawns git and the sandbox's probes, whose answer the first command
+    // may be waiting for too.
     build_git_signals(stop);
+    // Speculative: the `@` picker may never open, so the walk must lose
+    // every race against real work (see the header).
+    const PrewarmPriority idle{stop};
     auto files = build_file_list(cap, stop);
     if (!stop.stop_requested()) g_files.store(std::move(files));
 }
 
-void deprioritize_prewarm_thread() noexcept {
+namespace {
+// Returns what gives the priority back; callable from another thread.
+std::function<void()> lower_this_thread() {
 #if MAYA_OS_LINUX
     // SCHED_IDLE, not nice(19): a niced thread still competes for
     // timeslices, while SCHED_IDLE only runs when the runqueue is otherwise
@@ -454,13 +459,28 @@ void deprioritize_prewarm_thread() noexcept {
     // the idle machine, never the busy one.
     sched_param p{};
     p.sched_priority = 0;
-    if (::pthread_setschedparam(::pthread_self(), SCHED_IDLE, &p) == 0) return;
-    // Some containers refuse sched_setscheduler; fall through to nice().
-#endif
-#if MAYA_OS_POSIX
+    const pthread_t self = ::pthread_self();
+    if (::pthread_setschedparam(self, SCHED_IDLE, &p) == 0)
+        // Refused when RLIMIT_NICE is 0; the thread then just stays idle.
+        return [self, p] { (void)::pthread_setschedparam(self, SCHED_OTHER, &p); };
+    // Some containers refuse sched_setscheduler. nice() is per thread here.
     (void)::setpriority(PRIO_PROCESS, 0, 19);
+#elif MAYA_OS_APPLE
+    // Not setpriority(): off Linux it renices the whole process, and nothing
+    // unprivileged can undo that.
+    (void)::pthread_set_qos_class_self_np(QOS_CLASS_BACKGROUND, 0);
+    // Only the thread itself can change its class back.
+    return [self = ::pthread_self()] {
+        if (::pthread_equal(self, ::pthread_self()))
+            (void)::pthread_set_qos_class_self_np(QOS_CLASS_DEFAULT, 0);
+    };
 #endif
+    return [] {};
 }
+}  // namespace
+
+PrewarmPriority::PrewarmPriority(const std::stop_token& stop)
+    : raise_(lower_this_thread()), on_stop_(stop, raise_) {}
 
 bool files_ready() {
     return g_files.has_value();

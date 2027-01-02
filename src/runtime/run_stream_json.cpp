@@ -1,6 +1,7 @@
 // xibe run --output-format json|stream-json: Claude Code's headless shapes.
 // See include/xibe/runtime/run_stream_json.hpp.
 
+#include "xibe/util/json_get.hpp"
 #include "xibe/runtime/run_stream_json.hpp"
 
 #include <algorithm>
@@ -151,7 +152,7 @@ std::optional<std::string> prompt_from_stream_json(std::string_view input) {
         if (line.find_first_not_of(" \t\r") == std::string_view::npos) continue;
         json j = json::parse(line, nullptr, /*allow_exceptions=*/false);
         if (j.is_discarded()) return std::nullopt;
-        if (!j.is_object() || j.value("type", "") != "user") continue;
+        if (!j.is_object() || util::json_or(j, "type", std::string{}) != "user") continue;
         const auto msg = j.find("message");
         if (msg == j.end() || !msg->is_object()) continue;
         const auto content = msg->find("content");
@@ -160,7 +161,7 @@ std::optional<std::string> prompt_from_stream_json(std::string_view input) {
             append(content->get_ref<const std::string&>());
         } else if (content->is_array()) {
             for (const auto& part : *content)
-                if (part.is_object() && part.value("type", "") == "text"
+                if (part.is_object() && util::json_or(part, "type", std::string{}) == "text"
                     && part.contains("text") && part["text"].is_string())
                     append(part["text"].get_ref<const std::string&>());
         }

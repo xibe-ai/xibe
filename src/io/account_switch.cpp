@@ -96,11 +96,13 @@ std::string settings_key(Io io, const std::string& provider) {
     auto it = s.provider_keys.find(provider);
     return it != s.provider_keys.end() ? it->second : std::string{};
 }
-void set_settings_key(Io io, const maya::unlocked& cap, const std::string& provider,
+bool set_settings_key(Io io, const maya::unlocked& cap, const std::string& provider,
                       const std::string& v) {
     auto s = xibe::persistence::load_settings(io);
     s.provider_keys[provider] = v;
-    xibe::persistence::save_settings(io, cap, s);
+    // The key has its own file: a settings.json that can't be saved is no
+    // failure here, so ask for the key itself.
+    return xibe::persistence::save_settings(io, cap, s).empty() || settings_key(io, provider) == v;
 }
 
 // Resolve the backend for a provider id.
@@ -212,7 +214,8 @@ bool activate(Io io, const maya::unlocked& cap, const std::string& provider,
 
     const Backend b = backend_for(provider);
     if (b.store == Store::SettingsKey) {
-        set_settings_key(io, cap, provider, slot->secret);   // the endpoint resolve() reads
+        // the endpoint resolve() reads
+        if (!set_settings_key(io, cap, provider, slot->secret)) return false;
         return set_active(io, cap, provider, label);
     }
     if (!write_store(cap, b.file, slot->secret)) return false;

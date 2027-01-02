@@ -130,6 +130,21 @@ Cmd publish_derived(Model& m, Cmd c) {
     // place that can't miss one.
     if (m.ui.peek_full && !m.ui.panel.is<ui::panel::ThreadList>())
         m.ui.peek_full.reset();
+    // Every way a question comes up and goes away ends here too.
+    {
+        const std::string up = m.d.pending_permission ? m.d.pending_permission->id.value + "?"
+                             : m.d.pending_git_review ? std::string{"git review"} : std::string{};
+        if (up != m.ui.prompt_shown) {
+            m.ui.prompt_shown = up;
+            const auto& box = m.ui.composer;
+            const bool typing = m.ui.typed_at != std::chrono::steady_clock::time_point{}
+                && (m.now - m.ui.typed_at < 2 * detail::kPromptPause
+                    || (!box.text.empty() && m.now - m.ui.typed_at < std::chrono::seconds{10}));
+            m.ui.prompt_waits = !up.empty() && typing;
+            if (m.ui.prompt_waits)
+                c = Cmd::batch(std::move(c), Cmd::after(detail::kPromptPause, Msg{PromptReady{}}));
+        }
+    }
     // A model picked while a turn ran: apply it on the fold that ended the
     // turn. First, so the selection and subagent view published below
     // already describe the new model.

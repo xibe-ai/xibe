@@ -1049,3 +1049,18 @@ TEST_CASE("fused: a favorite belongs to one provider") {
     for (const auto& r : build_fused_rows(in)) legacy_starred += r.model.favorite;
     CHECK(legacy_starred == 2);
 }
+
+TEST_CASE("fused: a model's own name beats letters borrowed from its provider") {
+    // (g)ithub co(p)ilo(t) gemini 2.(5) matched "gpt 5" first, so Enter
+    // switched to Gemini.
+    std::vector<ProviderCatalog> cats = {
+        cat("copilot", "GitHub Copilot", {mk("gemini-2.5-pro", "Gemini 2.5 Pro", "copilot")}),
+        cat("chatgpt", "ChatGPT", {mk("gpt-5", "GPT 5", "chatgpt")}),
+    };
+    FusedInputs in;
+    in.catalogs = &cats;
+    in.query = "gpt 5";
+    const auto rows = build_fused_rows(in);
+    REQUIRE(!rows.empty());
+    CHECK(rows[0].model.id.value == "gpt-5");
+}

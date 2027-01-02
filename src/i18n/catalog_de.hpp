@@ -48,7 +48,7 @@ inline constexpr std::string_view kGerman = R"JSON({
   "appearance.color":        { "text": "Farbe" },
   "appearance.layout":       { "text": "Layout" },
   "appearance.prose_width":  { "text": "Textbreite" },
-  "appearance.compact":      { "text": "Kompakte Züge" },
+  "appearance.compact":      { "text": "Kompaktes Layout" },
   "appearance.thread_preview": { "text": "Thread-Vorschau" },
   "appearance.foreign_sessions": { "text": "Codex- & Claude-Sitzungen" },
   "appearance.motion":       { "text": "Animation" },
@@ -57,7 +57,7 @@ inline constexpr std::string_view kGerman = R"JSON({
 
   "appearance.help.scheme":      { "text": "native behält die Farben Ihres Terminals · Enter zum Durchsuchen" },
   "appearance.help.prose_width": { "text": "Fließtext bei N Spalten umbrechen · 0 = volle Breite" },
-  "appearance.help.compact":     { "text": "Leerzeile zwischen den Zügen weglassen" },
+  "appearance.help.compact":     { "text": "derselbe Chat in weniger Zeilen" },
   "appearance.help.thread_preview": { "text": "den markierten Thread in ^J zeigen" },
   "appearance.help.foreign_sessions": { "text": "in ^J zeigen, um hier weiterzumachen" },
   "appearance.help.syntax":      { "text": "Codeblöcke nach Sprache einfärben" },

@@ -1273,6 +1273,7 @@ struct ComposerKeyState {
     bool in_queue_peek;  // editing a queued item in place (Alt+↑/↓ cycle)
     bool slash_menu = false;    // the `/` menu is showing
     bool slash_exact = false;   // the typed /name is exactly a known one
+    bool multi_line = false;    // the draft has a newline: ↑/↓ move in it
     bool busy = false;          // a main-thread turn is running (not a subagent's box)
 };
 
@@ -1366,12 +1367,12 @@ std::optional<Msg> on_composer(ComposerKeyState s, const KeyEvent& ev) {
                 //      past.
                 //   3. composer empty AND there's at least one prior
                 //      user turn → start history walk.
-                // Anything else (multi-line text editing, etc.) falls
-                // through so ↑ stays available for cursor moves later.
+                //   4. a draft of several lines → up a line.
                 if (s.text_empty && s.has_queued)
                     return Msg{ComposerRecallQueued{}};
                 if (s.in_history) return ComposerHistoryPrev{};
                 if (s.text_empty && s.has_history) return ComposerHistoryPrev{};
+                if (s.multi_line && !ev.mods.alt) return Msg{ComposerCursorLine{-1}};
                 return std::nullopt;
             case SpecialKey::Down:
                 // Alt+↓ — walk back OUT of the per-item queue peek
@@ -1383,6 +1384,7 @@ std::optional<Msg> on_composer(ComposerKeyState s, const KeyEvent& ev) {
                 // back toward the live draft. Outside the walk it
                 // falls through.
                 if (s.in_history) return ComposerHistoryNext{};
+                if (s.multi_line && !ev.mods.alt) return Msg{ComposerCursorLine{+1}};
                 return std::nullopt;
             case SpecialKey::Escape:
                 // Deliberately INERT on the main screen — quit is Ctrl+C
@@ -1513,6 +1515,7 @@ std::optional<Msg> on_key(const Model& m, const KeyEvent& ev) {
         m.ui.composer.queue_peek_index().has_value(),
         !slash_rows.empty(),
         slash_exact,
+        m.ui.composer.text.contains('\n'),
         m.s.active() && !m.ui.agent_view,
     };
 
@@ -1616,8 +1619,18 @@ std::optional<Msg> on_key(const Model& m, const KeyEvent& ev) {
             const auto dispatch = [&]() -> std::optional<Msg> {
                 switch (active_panel) {
                     case OK::Login:          return on_login(m.ui.login, ev);
-                    case OK::Permission:     return on_permission(ev);
-                    case OK::GitReview:      return on_git_review(ev);
+                    case OK::Permission:
+                    case OK::GitReview:
+                        // Still mid-sentence: the letter is text, not an
+                        // answer. Esc and ^C mean what they always do.
+                        if (m.ui.prompt_waits) {
+                            const auto* ck = std::get_if<CharKey>(&ev.key);
+                            const auto* sk = std::get_if<SpecialKey>(&ev.key);
+                            if (ck ? ck->codepoint >= 0x20 && !ev.mods.ctrl
+                                   : sk && *sk != SpecialKey::Escape)
+                                return on_composer(composer_state, ev);
+                        }
+                        return active_panel == OK::Permission ? on_permission(ev) : on_git_review(ev);
                     case OK::Question:
                         // Unclaimed keys edit the composer: it is the answer box.
                         if (auto r = on_question(m, ev)) return r;

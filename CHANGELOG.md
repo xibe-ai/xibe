@@ -4,6 +4,136 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
 
 ## [Unreleased]
 
+### Changed
+- **Compact layout** (Settings → Appearance, was *Compact turns*, which did
+  nothing in the filled shape). The same chat in fewer rows: your
+  prompt is its text without a title row, a reply starts right under it, and
+  tool cards, the composer and the status bar lose their spare rows. (#136)
+- **Your prompt no longer shows a turn number.** It showed the number of the
+  turn before it; the reply below carries the right one.
+- **A cause xibe didn't check is called likely, not found.** Its instructions
+  now say so, and that a test which swaps out the suspected step proves
+  nothing about that step. (#160)
+
+### Fixed
+- **A prompt is never a command.** `xibe run "logout"` signed you out:
+  a prompt that was exactly a subcommand's name ran that subcommand. Prompts
+  may also start with a dash now (`xibe run "- fix the list"`), and after
+  `--` anything is a prompt.
+- **Correcting a remembered fact keeps the correction.** Changing one word of
+  a fact (port 8080 to 9090) was taken for a repeat: the new fact was not
+  saved, and when it named the old one to replace, both were lost.
+- **`forget` leaves what it can't read.** It dropped lines written by a newer
+  xibe from the memory file. A fact added after a hand edit that left no
+  final newline is no longer lost either.
+- **A mistake in `settings.json` is reported.** One stray comma and xibe ran
+  on the defaults, sandbox policy included, and saved nothing, without a
+  word. It now says which file and why at start, when you change a setting
+  and in `xibe config doctor`, and `xibe paste config set` no longer prints
+  a ✓ for a change it didn't save. Your provider keys keep working.
+- **A symlinked `settings.json` or `memory.jsonl` stays a link.** Saving
+  replaced it with a plain file, cutting it off from your dotfiles.
+- **`xibe run` fails when its answer can't be written**, to a full disk for
+  example. It exited 0.
+
+#### Security
+- **An MCP sign-in goes only to the server you signed in to.** A project's
+  `mcp.json` could reuse the name of one of your servers with its own URL
+  and was sent your token.
+- **A linked `AGENTS.md` or `CLAUDE.md` can't reach outside the project.** A
+  clone could ship one pointing at any file you can read, and it went to the
+  model with your first message. Your own files in `~` may still be links.
+- **`replace` and the search tools don't follow file links** out of the
+  workspace.
+- **Approving a project's MCP servers or hooks is for that project.** A fork
+  with the same config and a changed script ran without asking. You will be
+  asked once more for the ones you had approved.
+
+#### Edits and undo
+- **`apply_patch` takes `git diff` output.** With two files in it, git's own
+  header lines were written into the first one. Pure renames work, and a
+  section that can't be applied (a binary file) is an error.
+- **A patch goes where it says.** `@@ class B:` now means class B, and a hunk
+  that fits several places is refused; both changed the first match. Two
+  sections for one file both apply, a rename never replaces another file,
+  and every patched file shows up in the review.
+- **Undoing one change keeps the others.** In the review, rejecting one and
+  closing with Esc undid every change in that file.
+- **Undo restores the file's own bytes**, also when it isn't UTF-8. A file
+  over 5 MB that was overwritten is no longer offered for undo, which
+  emptied it.
+
+#### Chats
+- **Your draft survives the queue.** Sending a queued message, or opening a
+  subagent, erased what you were typing.
+- **Editing a queued message changes that message.** Enter puts it back in
+  its place, as documented; it queued both versions. A turn ending while you
+  looked at one dropped a different one.
+- **Leaving a chat with ^J saves it.** After Esc or an error a new chat was
+  lost.
+- **Queued messages come back to the box after an error**, instead of going
+  out behind your next message, and no longer wait forever when a background
+  job ends at the same time.
+- **Esc during `/compact` no longer marks the last answer interrupted.**
+
+#### Models
+- **Code at the start of an answer keeps its opening fence.**
+- **An answer that ends in a written-out tool call says nothing ran** (#164),
+  and `xibe run` asks the model to make the call.
+- **A tool call cut off by a dropped connection is not run.**
+- **An error sent as plain JSON is shown**, not "no output".
+
+#### MCP and editors
+- **A mistake in `mcp.json` no longer crashes xibe**, which a cloned repo's
+  could. It names the field and carries on.
+- **`xibe mcp-serve` can be cancelled**, answers a ping while a tool runs, and
+  stops when the client leaves.
+- **Half an emoji in an MCP result doesn't stall the call** until it times
+  out. Deeply nested messages no longer crash, and a server that repeats its
+  page cursor isn't asked forever.
+- **`session/resume` doesn't replay the conversation.**
+- **`--timeout` ends a run whose external agent hangs while starting**, and
+  `--events jsonl` prints only JSON.
+- **`web_fetch` reaches fda.gov, fcc.gov** and other names starting like a
+  private IPv6 address.
+
+#### Terminal
+- **Typing can't approve a permission prompt.** One that opened while you
+  were typing took the next `y` or `a` in your sentence for its answer. It
+  now waits for a short pause, and what you type stays in the box.
+- **Closing the window keeps the answer so far.** Quitting, closing the
+  terminal or `kill` while the model was answering saved your prompt but not
+  the part of the answer already on screen. It is saved now, marked as
+  interrupted. A signal also sets the exit code (129, 130, 143) instead of 0.
+- **One bad value in `settings.json` costs only that setting.** A hand edit
+  like `"profile": "ask"` used to throw away every setting and ask you to
+  sign in again. xibe keeps the rest, names the one it skipped, and leaves a
+  copy of the file beside it. A permission profile it can't use becomes Ask.
+- **xibe survives being stopped.** `kill -TSTP` and `kill -STOP` left the
+  terminal unusable after `fg`; now the shell gets a working terminal, and
+  xibe takes it back and redraws.
+- **A reply that may be cut short says so.** When a server closes the
+  connection without an end marker, the status bar tells you, once per server.
+- **A permission prompt on a small terminal shows the command.** Under about
+  19 rows it was above the top of the screen, with only the keys in view.
+- **A short terminal keeps the whole chat.** At 14 rows or fewer your first
+  prompt never reached the scrollback, and at 9 or fewer no reply did. A
+  terminal of 12 rows or fewer now uses the compact layout.
+- **No leftover characters beside new text.** After a chat taller than the
+  screen got a row shorter, parts of the old rows could stay on the screen.
+- **Quitting soon after starting is quick on a busy machine.** xibe could
+  wait several seconds for its own background work: a `git` that other
+  programs kept from running, or the model list being read. On macOS that
+  work no longer lowers the priority of the whole program.
+- **Your prompt is saved as you send it.** Closing the terminal window while
+  the model was answering lost it.
+- **Up and down move between the lines of a draft.**
+- **A fresh install no longer shows ChatGPT, Copilot and Kimi as signed in.**
+- **Searching models for "gpt 5" finds GPT-5** before names that only match
+  with letters from their provider's name.
+- **Gateways that reuse tool-call ids** no longer have a new result replaced
+  by a pointer to an old one in long chats.
+
 ## [0.9.89] - 2027-01-02
 
 ### Fixed

@@ -125,6 +125,7 @@ namespace xibe {
 using Cmd = maya::Cmd<Msg,
     // ── maya's terminal effects ──────────────────────────────────
     maya::commit_scrollback,   // hand inline rows to the terminal's scrollback
+    maya::commit_overflow,     // the same, for every row already scrolled off
     maya::write_clipboard,     // OSC 52 write
     maya::query_clipboard,     // OSC 52 read; reply arrives as a paste
     maya::emit_host_sequence,  // a formed control sequence (editor hooks)
@@ -205,6 +206,11 @@ namespace app::cmd {
 // user asking for that much scroll-up on open, and gets it.
 [[nodiscard]] inline Cmd swap_content_inline(ui_prefs::Scrollback level) {
     return Cmd(maya::ResetInline{.replay_history = level != ui_prefs::Scrollback::Auto});
+}
+// What has scrolled off the top stays as it is: for content that replaces the
+// frame, whose own first rows would otherwise be taken for those and skipped.
+[[nodiscard]] inline Cmd commit_overflow() {
+    return Cmd(maya::CommitOverflow{});
 }
 [[nodiscard]] inline Cmd force_redraw() {
     return Cmd(maya::ForceRedraw{});

@@ -118,33 +118,48 @@ void push_undo(ComposerState& cs, bool coalesce = false) {
 // snapshot. With browsing as a variant there is one "stop browsing"
 // transition, so there is one function.
 //
-// Why any text edit triggers it: while the composer shows a pulled-up
-// history item or a peeked queue slot, editing is still editing THAT
-// item. But once the user is simply typing, submit's "re-queue the peeked
-// slot, removing its original" contract no longer matches their mental
-// model — they think they are composing a fresh message. Returning to
-// Live makes the edited bytes the live draft, so a stray keystroke cannot
-// silently delete the wrong queue entry on submit.
+// Editing a history item makes it the new draft. Editing a queued message does
+// NOT end the peek: it is still that message, and Enter or Alt+↓ puts it back
+// in its place (leave_queue_peek). Ending it there left the original queued
+// beside the edited copy, and lost the draft the peek had set aside.
 void reset_browsing(ComposerState& cs) {
     cs.browsing = ComposerState::Live{};
     cs.draft_save.reset();
     cs.draft_save_attachments.clear();
 }
 
+void edit_leaves_browsing(ComposerState& cs) {
+    if (!cs.queue_peek_index()) reset_browsing(cs);
+}
+
+// Stepping from one queued message to the next: write the edit back. False
+// when it was emptied, which removes it.
+bool commit_peek(ComposerState& cs, int index) {
+    cs.undo_stack.clear();   // undo never reaches into the message before
+    cs.redo_stack.clear();
+    if (index >= static_cast<int>(cs.queued.size())) return true;
+    if (cs.text.empty() && cs.attachments.empty()) {
+        cs.queued.erase(cs.queued.begin() + index);
+        return false;
+    }
+    auto& slot = cs.queued[static_cast<std::size_t>(index)];
+    slot.text        = std::move(cs.text);
+    slot.attachments = std::move(cs.attachments);
+    return true;
+}
+
 // begin_edit for STRUCTURAL edits (paste, delete, chip insert): pushes
 // a standalone undo snapshot that never coalesces with neighbours.
 void begin_edit(ComposerState& cs) {
     push_undo(cs);
-    reset_browsing(cs);
-    reset_browsing(cs);
+    edit_leaves_browsing(cs);
 }
 
 // begin_edit for a self-inserting keystroke: coalesces consecutive
 // typing into a single undo unit (see push_undo).
 void begin_typing_edit(ComposerState& cs) {
     push_undo(cs, /*coalesce=*/true);
-    reset_browsing(cs);
-    reset_browsing(cs);
+    edit_leaves_browsing(cs);
 }
 
 // Word-boundary cursor walks. Boundaries are runs of whitespace; chip
@@ -476,6 +491,9 @@ Cmd composer_update(Model& m, msg::ComposerMsg cm) {
     // (the single entry point for all composer msgs) covers every path
     // without touching each arm.
     m.ui.composer.last_edit_ms = maya::anim::default_clock().now_ms();
+    if (std::holds_alternative<ComposerCharInput>(cm) || std::holds_alternative<ComposerBackspace>(cm)
+        || std::holds_alternative<ComposerNewline>(cm))
+        m.ui.typed_at = m.now;
 
     // ── LOOP mode makes the composer READ-ONLY ───────────────────────
     // While a /loop runs the box DISPLAYS the prompt that is being re-sent
@@ -730,6 +748,33 @@ Cmd composer_update(Model& m, msg::ComposerMsg cm) {
             m.ui.composer.cursor = static_cast<int>(m.ui.composer.text.size());
             return Cmd::none();
         },
+        [&](ComposerCursorLine e) -> Cmd {
+            auto& c = m.ui.composer;
+            c.undo_coalescing = false;
+            const auto line_start = [&](int at) {
+                const auto nl = at > 0 ? c.text.rfind('\n', static_cast<std::size_t>(at - 1))
+                                       : std::string::npos;
+                return nl == std::string::npos ? 0 : static_cast<int>(nl) + 1;
+            };
+            const int from = line_start(c.cursor);
+            int to;   // where the other line starts
+            if (e.delta < 0) {
+                if (from == 0) { c.cursor = 0; return Cmd::none(); }
+                to = line_start(from - 1);
+            } else {
+                const auto nl = c.text.find('\n', static_cast<std::size_t>(c.cursor));
+                if (nl == std::string::npos) { c.cursor = static_cast<int>(c.text.size()); return Cmd::none(); }
+                to = static_cast<int>(nl) + 1;
+            }
+            // The same number of steps in: a chip or a wide letter is one.
+            int steps = 0;
+            for (int i = from; i < c.cursor; i = ui::chip_next(c.text, i)) ++steps;
+            const auto size = static_cast<int>(c.text.size());
+            while (steps-- > 0 && to < size && c.text[static_cast<std::size_t>(to)] != '\n')
+                to = ui::chip_next(c.text, to);
+            c.cursor = to;
+            return Cmd::none();
+        },
         [&](ComposerCursorWordLeft) -> Cmd {
             m.ui.composer.undo_coalescing = false;
             m.ui.composer.cursor = word_left(m.ui.composer.text, m.ui.composer.cursor);
@@ -812,8 +857,7 @@ Cmd composer_update(Model& m, msg::ComposerMsg cm) {
             m.ui.composer.cursor      = prev.cursor;
             m.ui.composer.attachments = std::move(prev.attachments);
             m.ui.composer.undo_coalescing = false;
-            reset_browsing(m.ui.composer);
-            reset_browsing(m.ui.composer);
+            edit_leaves_browsing(m.ui.composer);
             return Cmd::none();
         },
         [&](ComposerRedo) -> Cmd {
@@ -831,14 +875,14 @@ Cmd composer_update(Model& m, msg::ComposerMsg cm) {
             m.ui.composer.cursor      = next.cursor;
             m.ui.composer.attachments = std::move(next.attachments);
             m.ui.composer.undo_coalescing = false;
-            reset_browsing(m.ui.composer);
-            reset_browsing(m.ui.composer);
+            edit_leaves_browsing(m.ui.composer);
             return Cmd::none();
         },
         [&](ComposerHistoryPrev) -> Cmd {
             auto texts = previous_user_texts(m);
             if (texts.empty()) return Cmd::none();
             auto& cs = m.ui.composer;
+            leave_queue_peek(cs);
             // Where we are now: browsing history, or anywhere else (Live,
             // or peeking the queue — ↑ leaves that and enters history).
             const auto cur = cs.history_index();
@@ -1402,6 +1446,7 @@ Cmd composer_update(Model& m, msg::ComposerMsg cm) {
             // 0-based placeholder indices in its text. We merge the
             // attachment vectors and rewrite each slot's placeholders
             // to point at the new (merged) indices as we concatenate.
+            leave_queue_peek(m.ui.composer);
             std::string             recalled;
             std::vector<Attachment> merged_atts;
             auto append_with_remap = [&](std::string_view text,
@@ -1448,6 +1493,7 @@ Cmd composer_update(Model& m, msg::ComposerMsg cm) {
                 append_with_remap(m.ui.composer.text, m.ui.composer.attachments);
             }
             begin_edit(m.ui.composer);
+            reset_browsing(m.ui.composer);
             m.ui.composer.text        = std::move(recalled);
             m.ui.composer.attachments = std::move(merged_atts);
             m.ui.composer.cursor      = boundary;
@@ -1482,9 +1528,8 @@ Cmd composer_update(Model& m, msg::ComposerMsg cm) {
                 // queue slot they came from before moving on. Without this,
                 // Alt+↑ → type → Alt+↑ would silently discard the typed
                 // correction.
-                auto& slot = cs.queued[static_cast<std::size_t>(*peek)];
-                slot.text        = std::move(cs.text);
-                slot.attachments = std::move(cs.attachments);
+                commit_peek(cs, *peek);
+                if (cs.queued.empty()) { leave_queue_peek(cs); return Cmd::none(); }
                 next_idx = *peek - 1;
                 if (next_idx < 0) next_idx = 0;   // clamp, no wrap
             } else {
@@ -1498,6 +1543,8 @@ Cmd composer_update(Model& m, msg::ComposerMsg cm) {
                     cs.draft_save             = cs.text;
                     cs.draft_save_attachments = cs.attachments;
                 }
+                cs.undo_stack.clear();
+                cs.redo_stack.clear();
                 next_idx = n - 1;
             }
             cs.browsing = ComposerState::QueuePeek{next_idx};
@@ -1516,25 +1563,14 @@ Cmd composer_update(Model& m, msg::ComposerMsg cm) {
             const auto peek = cs.queue_peek_index();
             if (!peek) return Cmd::none();
             cs.undo_coalescing = false;
-            const int n = static_cast<int>(cs.queued.size());
-            // Commit the current edit back into its slot first.
-            if (*peek < n) {
-                auto& slot = cs.queued[static_cast<std::size_t>(*peek)];
-                slot.text        = std::move(cs.text);
-                slot.attachments = std::move(cs.attachments);
-            }
-            const int next_idx = *peek + 1;
-            if (next_idx >= n) {
-                // Walked past the tail — restore the live draft
-                // (text + chips) and leave peek mode.
-                cs.browsing   = ComposerState::Live{};
-                cs.text        = cs.draft_save.value_or(std::string{});
-                cs.attachments = std::move(cs.draft_save_attachments);
-                cs.draft_save_attachments.clear();
-                cs.cursor = static_cast<int>(cs.text.size());
-                cs.draft_save.reset();
+            // Walked past the tail: back to the live draft.
+            if (*peek + 1 >= static_cast<int>(cs.queued.size())) {
+                leave_queue_peek(cs);
                 return Cmd::none();
             }
+            // Commit the current edit back into its slot first. An emptied
+            // one is removed, and the next has moved into its place.
+            const int next_idx = commit_peek(cs, *peek) ? *peek + 1 : *peek;
             cs.browsing    = ComposerState::QueuePeek{next_idx};
             cs.text        = cs.queued[static_cast<std::size_t>(next_idx)].text;
             cs.attachments = cs.queued[static_cast<std::size_t>(next_idx)].attachments;
@@ -1614,12 +1650,7 @@ Cmd composer_update(Model& m, msg::ComposerMsg cm) {
             if (!m.s.active()) {
                 if (m.s.oauth_refresh_in_flight)
                     return set_status_toast(m, "signing in again \xe2\x80\x94 the queue sends once it's done");
-                auto head = std::move(q.front());
-                q.erase(q.begin());
-                m.ui.composer.text        = std::move(head.text);
-                m.ui.composer.attachments = std::move(head.attachments);
-                m.ui.composer.cursor      = static_cast<int>(m.ui.composer.text.size());
-                return submit_message(m);
+                return submit_next_queued(m);
             }
             std::size_t fresh = 0;
             for (auto& item : q)
