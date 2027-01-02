@@ -21,11 +21,13 @@
 //     trigger the frozen front-trim (commit_scrollback) repeatedly.
 
 #include <maya/core/target.hpp>
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cwchar>
 #include <clocale>
+#include <iterator>
 #include <string>
 #include <thread>
 #include <vector>
@@ -1242,7 +1244,7 @@ static bool deep_run_turn(Ctx& cx, int t, int H) {
 }
 
 // Unique uniq- markers on screen and in scrollback.
-static std::size_t unique_markers(const TermEmu& emu) {
+static std::vector<std::string> unique_markers(const TermEmu& emu) {
     std::vector<std::string> toks;
     for (const auto& l : emu.transcript())
         for (std::size_t p = l.find("uniq-"); p != std::string::npos; p = l.find("uniq-", p + 1)) {
@@ -1252,7 +1254,7 @@ static std::size_t unique_markers(const TermEmu& emu) {
         }
     std::sort(toks.begin(), toks.end());
     toks.erase(std::unique(toks.begin(), toks.end()), toks.end());
-    return toks.size();
+    return toks;
 }
 
 // A height pref (compact turns) changes after turns froze, then a colour knob
@@ -1260,15 +1262,18 @@ static std::size_t unique_markers(const TermEmu& emu) {
 // Scrollback must stay append-only and nothing may go missing.
 static bool knob_rebuild(Ctx& cx) {
     cx.m->d.ui().compact_turns = !cx.m->d.ui().compact_turns;
-    const std::size_t before = unique_markers(*cx.emu);
+    const auto before = unique_markers(*cx.emu);
     xibe::app::detail::rebuild_rendered_content(*cx.m);
     for (int f = 0; f < 4; ++f) {
         tick();
         if (cx.frame("knob-" + std::to_string(f))) return true;
     }
-    if (const std::size_t after = unique_markers(*cx.emu); after < before) {
-        std::fprintf(err, "  FAIL[knob]: %zu markers before the rebuild, %zu after\n",
-                     before, after);
+    const auto after = unique_markers(*cx.emu);
+    std::vector<std::string> lost;
+    std::ranges::set_difference(before, after, std::back_inserter(lost));
+    for (const auto& l : lost)
+        std::fprintf(err, "  FAIL[knob]: %s was there before the rebuild\n", l.c_str());
+    if (!lost.empty()) {
         ++g_failures;
         return true;
     }

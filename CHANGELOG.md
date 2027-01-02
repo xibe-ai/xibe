@@ -4,6 +4,10 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
 
 ## [Unreleased]
 
+### Added
+- **CLM code is coloured**, in `clm` code fences and in reads, writes and
+  diffs of `.clm` files, with the expressions inside its strings.
+
 ### Changed
 - **Compact layout** (Settings → Appearance, was *Compact turns*, which did
   nothing in the filled shape). The same chat in fewer rows: your
@@ -136,6 +140,10 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
 - **`search_code` finds more of what it is asked for in big projects.** It
   chose its answers from too few candidates, so tests and docs could crowd
   out the code the question was about.
+- **Turning Compact layout off and then changing colours, syntax highlighting
+  or the language no longer drops messages from the terminal.** The chat got
+  taller, and what that pushed off the screen was painted over instead of
+  scrolled up.
 
 ## [0.9.89] - 2027-01-02
 
